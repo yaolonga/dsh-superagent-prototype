@@ -116,6 +116,9 @@ const TEXT = {
   'tab.trigger': ['触发', 'Trigger'],
   'tab.eval': ['评估', 'Eval'],
   'tab.execution': ['执行', 'Execution'],
+  'tab.lab': ['测试功能', 'Test feature'],
+  labIntro: ['测试功能：用来确认新提交已经部署到面板。', 'Test feature: confirms that a new commit reached the panel.'],
+  labBody: ['这个页面没有别的用途，只验证源码更新流程能走到界面上。', 'This page has no other purpose than verifying that the source update pipeline reaches the UI.'],
   // Overview
   sourceError: ['{source} 来源异常', '{source} Source failing'],
   needsYouNone: ['没有待处理的工单。', 'No pending Tickets.'],

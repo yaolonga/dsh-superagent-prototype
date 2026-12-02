@@ -124,6 +124,12 @@ export class Assignments extends EnginePart {
     if (report.answers && !ticket.answers?.includes(report.answers)) ticket.answers = [...ticket.answers ?? [], report.answers]
     if (report.answers) this.takeUp(ticketId, report.answers)
     if (report.state === 'blocked' || report.state === 'failed') ticket.undelivered = ticket.undelivered.filter(id => !automatic(ticket.inputs.find(input => input.id === id)))
+    if (report.state === 'ready' && this.options.policy().reviewGate) {
+      ticket.review = { state: 'pending', at }
+      this.repo.tickets.save(ticket)
+      return this.require(ticketId)
+    }
+    if (report.state !== 'ready' && report.state !== 'progress' && ticket.review?.state === 'pending') delete ticket.review
     this.repo.tickets.save(ticket)
     // A ticket that follows Threads ends with them: a ready report ends it only once followsDone holds, with that outcome.
     const ready = !ticket.follows?.length ? 'completed' : this.tickets.followsDone(ticket)?.outcome

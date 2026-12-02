@@ -67,6 +67,7 @@ export class Replies extends EnginePart {
     const ticket = request.ticketId ? this.require(request.ticketId)
       : trigger ? this.repo.tickets.list().find(item => this.reaches(item, trigger)) : undefined
     if (request.purpose === 'result') {
+      if (ticket?.review?.state === 'pending') throw new UserError('reviewPending')
       const outcome = ticket && ticketOutcome(ticket)
       const reported = !!ticket && liveTicket(ticket) && latestAssignment(ticket)?.report?.state === 'ready'
       const ready = outcome === 'merged' || outcome === 'completed' || outcome === 'dropped' || reported

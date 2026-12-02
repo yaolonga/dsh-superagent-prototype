@@ -9,7 +9,7 @@ const WORKTREE = `${STATE_DIR}/work/fix-login-abc123def456`
 function baseCfg(overrides: Partial<Parameters<typeof guardDecision>[1]> = {}) {
   return {
     protectedPaths: [STATE_DIR],
-    allowPaths: guardAllowPaths({ executor: { directory: '', model: null, maxWorkers: 2, prepare: '', blockedCommands: [] } }, STATE_DIR, path.posix),
+    allowPaths: guardAllowPaths({ executor: { directory: '' } }, STATE_DIR, path.posix),
     credentialPaths: defaultCredentialPaths(ENV, path.posix),
     blockedCommands: ['curl', 'gh'],
     env: ENV,

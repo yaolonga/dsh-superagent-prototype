@@ -120,7 +120,7 @@ export function defaultCredentialPaths(env: Record<string, string | undefined> =
 }
 
 /** Returns the guard allow-paths for `stateDir` (the Ticket execution root when it lives inside `stateDir`). */
-export function guardAllowPaths(settings: Pick<Settings, 'executor'>, stateDir: string, P: typeof path = path): string[] {
+export function guardAllowPaths(settings: { executor: Pick<Settings['executor'], 'directory'> }, stateDir: string, P: typeof path = path): string[] {
   const configured = settings.executor.directory.trim()
   return [configured ? P.resolve(configured) : P.join(stateDir, 'work')]
 }

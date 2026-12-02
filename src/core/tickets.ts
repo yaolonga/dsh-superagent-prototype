@@ -400,6 +400,34 @@ export class Tickets extends EnginePart {
     return this.require(ticketId)
   }
   /**
+   * Records an orchestrator review gate decision on an open ticket whose latest report is `ready`.
+   * Approving completes a ticket with no open followed threads; rejecting sends feedback to the worker for rework.
+   */
+  review(ticketId: string, decision: 'approve' | 'reject', note?: string): Ticket {
+    const ticket = this.require(ticketId)
+    if (!liveTicket(ticket)) throw new UserError('ticketEnded')
+    if (latestReport(ticket)?.state !== 'ready') throw new UserError('notReadyForReview')
+    const at = this.now()
+    const trimmed = note?.trim()
+    if (decision === 'reject') {
+      if (!trimmed) throw new UserError('reviewNoteRequired')
+      ticket.review = { state: 'rejected', at, note: trimmed }
+      this.addInput(ticket, {
+        id: key('input', ticketId, 'review-reject', at, trimmed),
+        kind: 'text',
+        text: `Orchestrator review rejected this ready report. Address the following and report ready again:\n${trimmed}`,
+        at,
+      })
+      return this.require(ticketId)
+    }
+    ticket.review = { state: 'approved', at, ...(trimmed ? { note: trimmed } : {}) }
+    ticket.updatedAt = at
+    this.repo.tickets.save(ticket)
+    const outcome = !ticket.follows?.length ? 'completed' : this.followsDone(ticket)?.outcome
+    if (outcome) this.end(ticketId, 'executor', outcome, at)
+    return this.require(ticketId)
+  }
+  /**
    * Subscribe an open ticket to a Thread its Executor found related, for context: see `Thread.context`.
    * @returns false when the ticket follows the Thread already.
    * @throws UserError when the ticket is unknown or has ended.

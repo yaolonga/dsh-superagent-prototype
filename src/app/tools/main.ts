@@ -19,7 +19,7 @@ const RoutingNoteSchema = z.string().trim()
   .describe(`Optional routing background or explicit human constraint, at most ${NOTE_WORDS} words. Never add implementation instructions or replace the original source.`)
 export interface MainToolsHost {
   readonly context: Context
-  readonly engine: Pick<EngineForMainSession, 'decide' | 'attach' | 'reply' | 'requestStatus' | 'note'> & EngineForPeople
+  readonly engine: Pick<EngineForMainSession, 'decide' | 'attach' | 'reply' | 'requestStatus' | 'note' | 'reviewTicket'> & EngineForPeople
   readonly store: Pick<Store, 'tickets' | 'triggers' | 'threads' | 'atomic' | 'replyStatus' | 'settings'>
   readonly prompts: Pick<Prompts, 'preview' | 'save'>
   readonly sessions: Pick<Sessions, 'status' | 'notify' | 'delivery' | 'modelRetry'>
@@ -183,6 +183,22 @@ export function mainTools(host: MainToolsHost, agent: Agent): Tool[] {
       execute: async args => {
         host.engine.note(args.ticket_id, args.text)
         return routed(host, { reason: 'Noted for the worker', ticketId: args.ticket_id })
+      },
+    }),
+    tool({
+      name: 'orchestrator_ticket_review',
+      description: 'Approve or reject a worker\'s ready report at the review gate before replying to the source or ending the ticket.',
+      schema: z.object({
+        ticket_id: z.string(),
+        decision: z.enum(['approve', 'reject']),
+        note: z.string().trim().max(2000).optional().describe('Required when rejecting; describes what the worker must fix.'),
+      }).strict(),
+      execute: async args => {
+        host.engine.reviewTicket(args.ticket_id, args.decision, args.note)
+        return routed(host, {
+          reason: args.decision === 'approve' ? 'Approved at the review gate' : 'Rejected at the review gate; sent feedback to the worker',
+          ticketId: args.ticket_id,
+        })
       },
     }),
     tool({

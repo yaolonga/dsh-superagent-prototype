@@ -20,6 +20,7 @@ import { Commands } from '../infra/commands.ts'
 import type { Deployment, Machine } from '../deployment.ts'
 import { environmentOf, ticketEnvironment, type Variable } from './execution-environment.ts'
 import type { SetupProblem } from '../setup.ts'
+import { WorktreeCleaner } from '../executor/cleanup.ts'
 import { DshExecutor, sourceTrigger, triggerMessage, workerSessionId } from '../executor/dsh.ts'
 import { ticketCard } from './cards.ts'
 import { MasterAssessor } from './assessment.ts'
@@ -72,6 +73,7 @@ export class Runtime extends Service implements SourceHost {
   readonly engine: Engine
   readonly passes: Passes
   readonly watchdog: Watchdog
+  readonly cleaner: WorktreeCleaner
   readonly ready: Promise<void>
   private readonly board = new HealthBoard()
   private readonly runtimeHealth = this.board.claim('runtime', { state: 'starting', detail: '' })
@@ -160,7 +162,12 @@ export class Runtime extends Service implements SourceHost {
         paused: () => this.paused(),
         relay: (id, text) => sessions.relay(id, text),
       })
-      const evaluateDue = () => { engine.evaluateDue(); evals.set(evalsHealth(store)); watchdog.tick() }
+      const cleaner = this.cleaner = new WorktreeCleaner({
+        store,
+        stateDir: machine.stateDir,
+        paused: () => this.paused(),
+      })
+      const evaluateDue = () => { engine.evaluateDue(); evals.set(evalsHealth(store)); watchdog.tick(); void cleaner.tick() }
       const passes = this.passes = new Passes({ engine: { receive: trigger => engine.receive(trigger), evaluateDue }, effects,
         health: this.runtimeHealth, lifetime: this.lifetime, configured: () => setup.configured(), closing: () => this.closing() })
       this.sourceDeps = { store, engine, outbox, commands, sources, get ready() { return runtime.ready },

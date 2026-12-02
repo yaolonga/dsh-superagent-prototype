@@ -15,6 +15,16 @@ export interface DevlogEntry {
   files: string[]
   summary: string
   lesson?: string
+  amends?: string[]
+}
+
+export interface DevlogDecision {
+  seq: number
+  at: string
+  decision: string
+  reasoning: string
+  contextSlug: string
+  supersedes?: number
 }
 
 export interface DevlogInput {
@@ -127,6 +137,20 @@ export class DevlogStore {
         PRIMARY KEY (slug, path)
       );
       CREATE INDEX IF NOT EXISTS devlog_files_path ON devlog_files(path);
+      CREATE TABLE IF NOT EXISTS devlog_amends (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        slug TEXT NOT NULL,
+        at TEXT NOT NULL,
+        line TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS devlog_decisions (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        at TEXT NOT NULL,
+        decision TEXT NOT NULL,
+        reasoning TEXT NOT NULL,
+        context_slug TEXT NOT NULL,
+        supersedes INTEGER
+      );
     `)
   }
 
@@ -204,7 +228,70 @@ export class DevlogStore {
     return [...matched.values()]
       .sort((a, b) => b.score - a.score || b.entry.atMs - a.entry.atMs)
       .slice(0, limit)
-      .map(item => item.entry)
+      .map(item => this.withAmends(item.entry))
+  }
+
+  /** Appends a follow-up note to an existing devlog entry. */
+  amend(slugInput: string, lineInput: string): { slug: string; at: string; line: string } {
+    const slug = slugInput.trim().toLowerCase()
+    const line = lineInput.trim()
+    if (!line) throw new Error('amend line is required')
+    const exists = this.db.prepare('SELECT 1 FROM devlog WHERE slug = ?').get(slug)
+    if (!exists) throw new Error(`Unknown devlog slug: ${slug}`)
+    const at = this.now()
+    this.db.prepare('INSERT INTO devlog_amends (slug, at, line) VALUES (?, ?, ?)').run(slug, at, line)
+    return { slug, at, line }
+  }
+
+  /** Records an append-only architecture/convention decision linked to a devlog `contextSlug`. */
+  addDecision(input: { decision: string; reasoning: string; contextSlug: string; supersedes?: number }): DevlogDecision {
+    const decision = input.decision.trim()
+    const reasoning = input.reasoning.trim()
+    const contextSlug = input.contextSlug.trim().toLowerCase()
+    if (!decision || !reasoning) throw new Error('decision and reasoning are required')
+    if (!this.db.prepare('SELECT 1 FROM devlog WHERE slug = ?').get(contextSlug)) {
+      throw new Error(`Unknown devlog context_slug: ${contextSlug}`)
+    }
+    if (input.supersedes !== undefined) {
+      if (!this.db.prepare('SELECT 1 FROM devlog_decisions WHERE seq = ?').get(input.supersedes)) {
+        throw new Error(`Unknown superseded decision seq: ${input.supersedes}`)
+      }
+    }
+    const at = this.now()
+    const res = this.db.prepare(
+      'INSERT INTO devlog_decisions (at, decision, reasoning, context_slug, supersedes) VALUES (?, ?, ?, ?, ?)',
+    ).run(at, decision, reasoning, contextSlug, input.supersedes ?? null)
+    return {
+      seq: Number(res.lastInsertRowid),
+      at,
+      decision,
+      reasoning,
+      contextSlug,
+      ...(input.supersedes !== undefined ? { supersedes: input.supersedes } : {}),
+    }
+  }
+
+  /** Lists active (non-superseded) decisions, newest first. */
+  activeDecisions(limit = 10): DevlogDecision[] {
+    const rows = this.db.prepare(`
+      SELECT * FROM devlog_decisions
+      WHERE seq NOT IN (SELECT supersedes FROM devlog_decisions WHERE supersedes IS NOT NULL)
+      ORDER BY seq DESC
+      LIMIT ?
+    `).all(limit) as Record<string, unknown>[]
+    return rows.map(row => ({
+      seq: Number(row.seq),
+      at: String(row.at),
+      decision: String(row.decision),
+      reasoning: String(row.reasoning),
+      contextSlug: String(row.context_slug),
+      ...(row.supersedes !== null && row.supersedes !== undefined ? { supersedes: Number(row.supersedes) } : {}),
+    }))
+  }
+
+  private withAmends(entry: DevlogEntry): DevlogEntry {
+    const rows = this.db.prepare('SELECT line FROM devlog_amends WHERE slug = ? ORDER BY seq ASC').all(entry.slug) as { line: string }[]
+    return rows.length ? { ...entry, amends: rows.map(r => r.line) } : entry
   }
 }
 

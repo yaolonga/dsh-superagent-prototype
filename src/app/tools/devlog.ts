@@ -11,7 +11,10 @@ const defineTool = <S extends z.ZodType>(definition: {
   execute: (args: z.infer<S>, signal: AbortSignal) => Promise<unknown>
 }): Tool => definition as unknown as Tool
 
-export function devlogTools(devlog: Pick<DevlogStore, 'add' | 'recall'>, ticket?: Pick<Ticket, 'id' | 'execution'>): Tool[] {
+export function devlogTools(
+  devlog: Pick<DevlogStore, 'add' | 'recall' | 'amend' | 'addDecision' | 'activeDecisions'>,
+  ticket?: Pick<Ticket, 'id' | 'execution'>,
+): Tool[] {
   const worktreeDir = ticket?.execution?.directory
   return [
     defineTool({
@@ -36,6 +39,31 @@ export function devlogTools(devlog: Pick<DevlogStore, 'add' | 'recall'>, ticket?
         limit: z.number().int().min(1).max(10).default(5),
       }).strict(),
       execute: async args => ({ items: devlog.recall(args, worktreeDir) }),
+    }),
+    defineTool({
+      name: 'devlog_amend',
+      description: 'Append a one-line follow-up note to an existing devlog entry.',
+      schema: z.object({
+        slug: z.string().trim().min(3).max(80).describe('Existing devlog slug.'),
+        line: z.string().trim().min(1).max(400).describe('One-line follow-up note.'),
+      }).strict(),
+      execute: async args => devlog.amend(args.slug, args.line),
+    }),
+    defineTool({
+      name: 'decision_add',
+      description: 'Record a durable architectural or convention decision linked to a devlog entry; use supersedes to replace an older decision seq.',
+      schema: z.object({
+        decision: z.string().trim().min(1).max(300).describe('What was decided, in one sentence.'),
+        reasoning: z.string().trim().min(1).max(500).describe('Why it was decided.'),
+        context_slug: z.string().trim().min(3).max(80).describe('Devlog slug holding the full context.'),
+        supersedes: z.number().int().positive().optional().describe('Optional older decision seq replaced by this one.'),
+      }).strict(),
+      execute: async args => devlog.addDecision({
+        decision: args.decision,
+        reasoning: args.reasoning,
+        contextSlug: args.context_slug,
+        supersedes: args.supersedes,
+      }),
     }),
   ]
 }

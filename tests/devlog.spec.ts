@@ -91,5 +91,24 @@ describe('DevlogStore & FilePushGate', () => {
     const found = await recall.execute({ files: ['src/client/ticket.tsx'], limit: 5 }, new AbortController().signal) as { items: unknown[] }
     expect(found.items).toHaveLength(1)
     expect(normalizeDevlogPath('/work/fix-x/src/client/ticket.tsx', '/work/fix-x')).toBe('src/client/ticket.tsx')
+
+    const amend = tools.find(t => t.name === 'devlog_amend')!
+    const addDecision = tools.find(t => t.name === 'decision_add')!
+    await amend.execute({ slug: 'panel-review-banner', line: 'Also disable reject when note is blank.' }, new AbortController().signal)
+    const recalled = await recall.execute({ files: ['src/client/ticket.tsx'], limit: 5 }, new AbortController().signal) as { items: { amends?: string[] }[] }
+    expect(recalled.items[0]?.amends).toEqual(['Also disable reject when note is blank.'])
+
+    const d1 = await addDecision.execute({
+      decision: 'Use SQLite for devlog storage',
+      reasoning: 'Single-file durability',
+      context_slug: 'panel-review-banner',
+    }, new AbortController().signal) as { seq: number }
+    const d2 = await addDecision.execute({
+      decision: 'Use SQLite with path normalization for devlog storage',
+      reasoning: 'Worktrees use distinct directories',
+      context_slug: 'panel-review-banner',
+      supersedes: d1.seq,
+    }, new AbortController().signal) as { seq: number }
+    expect(store.activeDecisions().map(d => d.seq)).toEqual([d2.seq])
   })
 })

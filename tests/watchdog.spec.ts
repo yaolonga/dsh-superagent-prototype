@@ -96,5 +96,16 @@ describe('Watchdog', () => {
     nowMs += 10 * 60_000
     expect(watchdog.tick()).toHaveLength(1)
     expect(relays).toHaveLength(2)
+
+    // Disabling via intervalMs = 0 skips automatic ticks.
+    const disabled = new Watchdog({
+      store: { tickets: { open: () => [makeTicket('t3')] } },
+      paused: () => false,
+      relay: (id, text) => relays.push({ id, text }),
+      intervalMs: () => 0,
+      now: () => nowMs,
+    })
+    expect(disabled.tick()).toEqual([])
+    expect(relays).toHaveLength(2)
   })
 })

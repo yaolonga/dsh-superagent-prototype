@@ -96,6 +96,7 @@ export const ExecutorConfigSchema = z.object({
   blockedCommands: z.array(CommandNameSchema).default([]),
   reviewGate: z.boolean().default(false),
   worktreeTtlDays: z.number().int().min(0).max(365).default(7),
+  watchdogMinutes: z.number().int().min(0).max(1440).default(10),
 }).strict()
 export const SourceInstanceSchema = z.object({ enabled: z.boolean().default(true), config: z.record(z.string(), z.unknown()).default({}) }).strict()
 export const SettingsSchema = z.object({

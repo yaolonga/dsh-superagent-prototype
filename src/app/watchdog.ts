@@ -97,7 +97,7 @@ export interface WatchdogHost {
   readonly store: { readonly tickets: Pick<Store['tickets'], 'open'> }
   paused(): boolean
   relay(id: string, text: string): void
-  readonly intervalMs?: number
+  readonly intervalMs?: number | (() => number)
   readonly thresholds?: WatchdogThresholds
   readonly now?: () => number
 }
@@ -106,19 +106,22 @@ export interface WatchdogHost {
 export class Watchdog {
   private lastRunAt = 0
   private lastSig = ''
-  private readonly intervalMs: number
+  private readonly intervalMs: () => number
   private readonly now: () => number
 
   constructor(private readonly host: WatchdogHost) {
-    this.intervalMs = host.intervalMs ?? 10 * 60_000
+    const raw = host.intervalMs ?? 10 * 60_000
+    this.intervalMs = typeof raw === 'function' ? raw : () => raw
     this.now = host.now ?? (() => Date.now())
   }
 
   /** Runs a patrol if `intervalMs` has elapsed (or `force` is true), relaying only when findings change. */
   tick(force = false): WatchdogFinding[] {
     if (this.host.paused()) return []
+    const interval = this.intervalMs()
+    if (interval <= 0 && !force) return []
     const nowMs = this.now()
-    if (!force && this.lastRunAt && nowMs - this.lastRunAt < this.intervalMs) return []
+    if (!force && this.lastRunAt && nowMs - this.lastRunAt < interval) return []
     this.lastRunAt = nowMs
 
     const findings = patrolFindings(this.host.store.tickets.open(), nowMs, this.host.thresholds)

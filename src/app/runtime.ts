@@ -161,6 +161,7 @@ export class Runtime extends Service implements SourceHost {
         store,
         paused: () => this.paused(),
         relay: (id, text) => sessions.relay(id, text),
+        intervalMs: () => store.settings().executor.watchdogMinutes * 60_000,
       })
       const cleaner = this.cleaner = new WorktreeCleaner({
         store,

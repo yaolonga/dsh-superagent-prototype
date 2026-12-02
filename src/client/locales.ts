@@ -521,6 +521,7 @@ const TEXT = {
   'promptPart.runtime/worker': ['执行器角色', 'Executor role'],
   'promptPart.runtime/subscriptions': ['订阅', 'Subscriptions'],
   'promptPart.runtime/replies': ['回复与确认', 'Replies and acknowledgements'],
+  'promptPart.runtime/devlog': ['开发日志记忆', 'Devlog memory'],
   'promptPart.runtime/dispatch': ['路由', 'Routing'],
   'promptPart.runtime/work': ['执行', 'Execution'],
   promptViews: ['查看方式', 'View'],

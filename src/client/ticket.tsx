@@ -1,7 +1,7 @@
 /** Ticket detail page: stage and actions, Mandate details, undelivered/delivered Inputs, subscribed Threads, and Assignments. */
 import { useState, type ReactNode } from 'react'
 import { ApiError, usePoll, type TicketPageView } from './api.ts'
-import { DisclosureRow, Dot, Icon, Tag, type IconName } from './controls.tsx'
+import { Button, DisclosureRow, Dot, Icon, Input, Tag, type IconName } from './controls.tsx'
 import { decisionMark, reportDot, ticketMark } from './marks.ts'
 import { usePanel } from './provider.tsx'
 import { settingsRoute } from './route.ts'
@@ -108,6 +108,7 @@ function MandateDetails({ ticket, actor }: { ticket: TicketPageView; actor: stri
 export function TicketPage({ id }: { id: string }) {
   const { t, call } = usePanel()
   const { data, error, reload } = usePoll(() => call('GET tickets/:id', { id }), [id])
+  const [rejectNote, setRejectNote] = useState('')
   const after = async (request: Promise<unknown>) => { await request; await reload() }
   if (!data) return <><PageHead
     title={t('term.ticket')} />{error instanceof ApiError && error.missing ? <Hint>{t('ticketNotFound')}</Hint> : <LoadState
@@ -131,6 +132,9 @@ export function TicketPage({ id }: { id: string }) {
       {data.actions.retry && <ConfirmButton variant="outline" icon="refresh" label={t('retry')} title={t('retryTitle')}
         message={t('retryConfirm', { title: data.title })}
         onConfirm={() => after(call('POST tickets/:id/retry', { id }))} />}
+      {data.actions.review && <ConfirmButton variant="outline" icon="review" label={t('reviewApprove')} title={t('reviewApproveTitle')}
+        message={t('reviewApproveConfirm', { title: data.title })}
+        onConfirm={() => after(call('POST tickets/:id/review', { id, body: { decision: 'approve' } }))} />}
       {data.sessionId && <SessionButton variant="outline" sessionId={data.sessionId} />}
     </PageHead>
     {error && <LoadState error={error} loading={false} />}
@@ -153,6 +157,24 @@ export function TicketPage({ id }: { id: string }) {
     {data.deliveryError && <p className="dt-banner dt-danger dt-mono">
       <span className="dt-banner-label">{t('deliveryFailedPrefix')}</span>{data.deliveryError}
     </p>}
+    {data.review && <div className={`dt-banner${data.review.state === 'rejected' ? ' dt-danger' : ''}`}>
+      <span className="dt-banner-label">{t(data.review.state === 'pending' ? 'reviewPendingLabel'
+        : data.review.state === 'approved' ? 'reviewApprovedLabel' : 'reviewRejectedLabel')}</span>
+      {data.review.note ?? data.summary}
+      {data.actions.review && <form className="dt-banner-actions" onSubmit={event => {
+        event.preventDefault()
+        if (!rejectNote.trim()) return
+        void after(call('POST tickets/:id/review', { id, body: { decision: 'reject', note: rejectNote.trim() } }))
+          .then(() => { setRejectNote('') })
+      }}>
+        <Input value={rejectNote} placeholder={t('reviewRejectPlaceholder')}
+          onChange={event => setRejectNote(event.target.value)} />
+        <Button type="submit" variant="outline" disabled={!rejectNote.trim()}>{t('reviewReject')}</Button>
+      </form>}
+    </div>}
+    {data.acceptanceCriteria && data.acceptanceCriteria.length > 0 && <Section title={t('acceptanceCriteriaLabel')} icon="review">
+      <ul className="dt-list">{data.acceptanceCriteria.map((criterion, index) => <li key={index} className="dt-row">{criterion}</li>)}</ul>
+    </Section>}
     <MandateDetails ticket={data} actor={actor} />
     {undelivered.length > 0 && <Section title={t('undeliveredInputs')} count={undelivered.length}>
       <Hint>{data.deliveryError ? t('inputRetryHint') : data.paused ? t('inputPausedHint') : t('inputWaitingHint')}</Hint>

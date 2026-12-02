@@ -96,3 +96,15 @@ it('answers a prompt save that lost a race with 409, and a settings body over 12
     body: { error: `Request exceeds ${128 * 1024} bytes` } })
   expect(saves).toEqual([])
 })
+
+it('routes manual ticket review decisions from the panel to Engine.reviewTicket', async () => {
+  const seen: unknown[] = []
+  const call = serve({
+    store: { tickets: { get: (id: string) => id === 't1' ? { id: 't1' } : undefined } },
+    engine: { reviewTicket: (id: string, decision: string, note?: string) => { seen.push({ id, decision, note }); return { id } } },
+  })
+  expect(await call('POST', 'tickets/t1/review', { decision: 'approve' })).toEqual({ status: 200, body: { reviewed: true } })
+  expect(await call('POST', 'tickets/t1/review', { decision: 'reject', note: 'Fix lint' })).toEqual({ status: 200, body: { reviewed: true } })
+  expect(await call('POST', 'tickets/missing/review', { decision: 'approve' })).toEqual({ status: 404, body: { error: 'Ticket not found' } })
+  expect(seen).toEqual([{ id: 't1', decision: 'approve', note: undefined }, { id: 't1', decision: 'reject', note: 'Fix lint' }])
+})

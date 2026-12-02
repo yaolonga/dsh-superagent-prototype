@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from 'vitest'
 import { Engine, MemoryRepositories, UserError, ticketStage } from '../src/core/index.ts'
 import type { Assessor, Executor, Outbox, Policy, SourceScope, Trigger } from '../src/core/index.ts'
+import { ticketExecution } from '../src/executor/dsh.ts'
 import { resultRelay } from '../src/app/notices.ts'
+import { SettingsSchema } from '../src/policy.ts'
 
 function setup(reviewGate = true) {
   const repo = new MemoryRepositories()
@@ -122,5 +124,45 @@ describe('Review Gate', () => {
     expect(approved.review?.state).toBe('approved')
     expect(ticketStage(approved)).toEqual({ stage: 'person', action: 'review' })
     expect(engine.reply({ purpose: 'result', ticketId, text: 'PR #42 is ready for review.' }).status).toBe('pending')
+  })
+
+  it('persists structured acceptanceCriteria on the ticket and renders them into worker execution', () => {
+    const { engine, repo } = setup(true)
+    const t2: Trigger = {
+      id: 't2',
+      source: 'github',
+      threads: [{ source: 'github', id: '2' }],
+      actor: { source: 'github', id: 'alice' },
+      human: true,
+      addressed: 'mention',
+      at: '2026-12-01T00:05:00Z',
+      text: '@bot add login',
+      channel: { source: 'github', thread: 'github:2', address: { number: '2' } },
+      meta: {},
+    }
+    engine.receive(t2)
+    engine.evaluateDue()
+    const criteria = ['Add /login route', 'Cover invalid password with unit test']
+    const decision = engine.decide('t2', {
+      kind: 'accept',
+      title: 'Add login',
+      scope: 'Add login route and tests',
+      reason: 'explicit request',
+      name: 'add-login',
+      acceptanceCriteria: criteria,
+    })
+    const ticket = repo.tickets.get(decision.ticketId!)!
+    expect(ticket.acceptanceCriteria).toEqual(criteria)
+    const exec = ticketExecution(ticket, {
+      kind: 'accept',
+      title: 'Add login',
+      scope: 'Add login route and tests',
+      reason: 'explicit',
+      name: 'add-login',
+      acceptanceCriteria: criteria,
+    }, SettingsSchema.parse({}), '/tmp/state')
+    expect(exec.assignment).toContain('Acceptance criteria:')
+    expect(exec.assignment).toContain('- Add /login route')
+    expect(exec.assignment).toContain('- Cover invalid password with unit test')
   })
 })

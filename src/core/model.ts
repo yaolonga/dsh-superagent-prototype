@@ -289,6 +289,8 @@ export interface Ticket {
   attention?: Attention
   /** Orchestrator review gate state for the latest `ready` report. */
   review?: TicketReview
+  /** Optional structured acceptance criteria set when accepting the ticket. */
+  acceptanceCriteria?: string[]
   assignments: Assignment[]
   inputs: TicketInput[]
   /** Inputs not yet handed to a running assignment. */

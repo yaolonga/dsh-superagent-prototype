@@ -5,11 +5,13 @@ import type { MessageId } from '@deepseek-ai/dsh-llm'
 import { scopeParentOf } from '@deepseek-ai/dsh-scope'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import { dirname } from 'node:path'
+import path from 'node:path'
 import { z } from 'zod'
 import { key, liveTicket, type Ticket } from '../core/index.ts'
 import { mandateInstructions, ticketOfSession } from '../executor/dsh.ts'
 import type { HealthEntry } from '../infra/health.ts'
 import { AgentDelivery, messageId } from './delivery.ts'
+import { FilePushGate, formatDevlogPriors, normalizeDevlogPath, type DevlogStore } from './devlog.ts'
 import type { Effects } from './effects.ts'
 import type { Variable } from './execution-environment.ts'
 import { RetryHealth } from './retry-health.ts'
@@ -18,14 +20,14 @@ import { bundledSkills } from './skill-files.ts'
 import { SKILL_PREFIX, type PromptVersion, type Prompts } from './prompts.ts'
 import type { Store } from './store.ts'
 import { KV } from '../kv.ts'
-import { defaultCredentialPaths, guardAllowPaths, guardDecision, type GuardRole } from './guard.ts'
+import { defaultCredentialPaths, fileToolTarget, guardAllowPaths, guardDecision, type GuardRole } from './guard.ts'
 import type { RegisterTool, Tool } from './tools/tool.ts'
 
 /** Host dependencies used by `Sessions`. */
 export interface SessionsHost {
   /** DSH Cordis context: sessions, agents, persistence, and their events. */
   readonly context: Context
-  readonly store: Pick<Store, 'tickets' | 'settings' | 'get' | 'set' | 'keys'>
+  readonly store: Pick<Store, 'tickets' | 'settings' | 'get' | 'set' | 'keys'> & { readonly devlog?: Pick<DevlogStore, 'recall'> }
   readonly prompts: Pick<Prompts, 'current' | 'version' | 'compose' | 'skills'>
   readonly effects: Pick<Effects, 'enqueue' | 'handle' | 'idle' | 'pending'>
   /** The `models` health entry, which reports managed sessions waiting on a model-budget retry. */
@@ -73,10 +75,12 @@ export class Sessions {
   /** Decorated agents mapped to their registered disposers and skill scope until the agent is disposed or `Sessions.dispose()` runs. */
   private readonly bindings = new Map<Agent, SessionBinding>()
   private readonly retryHealth = new RetryHealth()
+  private readonly filePush?: FilePushGate
   private readonly ctx: Context
   /** Registers ordered `relay` and `notice` effect handlers that deliver to the main Session. */
   constructor(private readonly host: SessionsHost) {
     this.ctx = host.context
+    this.filePush = host.store.devlog ? new FilePushGate(file => host.store.devlog!.recall({ files: [file], limit: 3 })) : undefined
     this.agentDelivery = new AgentDelivery(host.context)
     // Deliver relays and notices to the main Session in the order they were queued.
     host.effects.handle('relay', ({ text }, requestId) => this.prompt(host.masterId, requestId, text, 'steer'), { ordered: true })
@@ -249,11 +253,12 @@ export class Sessions {
     if (!execution?.name) return undefined
     const settings = this.host.store.settings()
     const stateDir = this.host.stateDir
-    return guardDecision({
+    const cwd = ticket?.execution?.directory ?? stateDir
+    const denied = guardDecision({
       name: execution.name,
       arguments: execution.arguments,
       role,
-      cwd: ticket?.execution?.directory ?? stateDir,
+      cwd,
     }, {
       protectedPaths: stateDir ? [stateDir] : [],
       allowPaths: stateDir ? guardAllowPaths(settings, stateDir) : [],
@@ -261,6 +266,18 @@ export class Sessions {
       blockedCommands: settings.executor.blockedCommands,
       routed: role === 'orchestrator' ? this.routed(agent) : undefined,
     })
+    if (denied) return denied
+    if (role === 'worker' && this.filePush) {
+      const target = fileToolTarget({ name: execution.name, arguments: execution.arguments, role, cwd }, process.env, path)
+      if (target) {
+        const rel = normalizeDevlogPath(target, ticket?.execution?.directory)
+        const push = this.filePush.decide(agent.id, [rel])
+        if (push) {
+          return `Devlog recall for ${push.files.join(', ')}: review these past notes before editing, then repeat the tool call to proceed:\n${formatDevlogPriors(push.priors)}`
+        }
+      }
+    }
+    return undefined
   }
   /**
    * Whether a Session runs the router preset: as DSH's preset registry last selected it, read through the session projection

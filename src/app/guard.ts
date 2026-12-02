@@ -73,7 +73,7 @@ function pathTokens(command: string): string[] {
     .filter(t => t && !t.startsWith('-') && !t.includes('$') && !/^[a-z]+:\/\//i.test(t) && !/^\d+$/.test(t))
 }
 
-function fileToolTarget(call: GuardCall, env: Record<string, string | undefined>, P: typeof path): string | undefined {
+export function fileToolTarget(call: GuardCall, env: Record<string, string | undefined>, P: typeof path): string | undefined {
   if (!FILE_TOOLS.has(call.name)) return undefined
   const args = asRecord(call.arguments)
   const raw = args.file_path ?? args.path

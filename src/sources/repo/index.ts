@@ -2,7 +2,8 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { z } from 'zod'
 import { GithubAccountsSchema } from '../../deployment.ts'
-import { FORGE_OPTIONS } from './provider.ts'
+import { sameName } from '../../infra/text.ts'
+import { FORGE_OPTIONS, normalizeForgeBaseUrl } from './provider.ts'
 import { pollGiteaRound } from './gitea/index.ts'
 import { pollGithubRound } from './github/index.ts'
 import { githubLink, sendGithub } from './github/channel.ts'
@@ -154,7 +155,20 @@ export const repositoryKind: SourceKind<RepositoryConfig> = {
     return { listened: true, observed: row !== undefined && config[OBSERVED[row]], ...(row ? { row } : {}) }
   },
   health: ['github'],
-  channel: { send: sendGithub, link: githubLink },
+  channel: {
+    allowed: (address, config) => {
+      if (address.provider && address.provider !== config.provider) return false
+      if (address.repository && config.repository && !sameName(address.repository, config.repository)) return false
+      if (config.provider === 'gitea') {
+        const origin = config.baseUrl ? normalizeForgeBaseUrl(config.baseUrl) : ''
+        if (address.baseUrl && normalizeForgeBaseUrl(address.baseUrl) !== origin) return false
+        if (!address.provider && (!address.url || !origin || !address.url.startsWith(origin))) return false
+      }
+      return true
+    },
+    send: sendGithub,
+    link: githubLink,
+  },
   threadContext: githubThreadContext,
   find: query => {
     const number = (/^#?(\d+)$/.exec(query.trim()) ?? /\/(?:pull|pulls|issues)\/(\d+)/.exec(query))?.[1]
@@ -162,15 +176,15 @@ export const repositoryKind: SourceKind<RepositoryConfig> = {
   },
   policy: {
     schema: z.object({
-      allowed: z.array(z.object({ id: z.string().regex(/^[A-Za-z0-9-]+$/) }).strict()).default([]),
-      bots: z.array(z.object({ id: z.string().regex(/^[A-Za-z0-9-]+(\[bot\])?$/) }).strict()).optional(),
+      allowed: z.array(z.object({ id: z.string().regex(/^[A-Za-z0-9._-]+$/) }).strict()).default([]),
+      bots: z.array(z.object({ id: z.string().regex(/^[A-Za-z0-9._-]+(\[bot\])?$/) }).strict()).optional(),
     }).strict(),
     fields: [
       {
         key: 'allowed',
         type: 'rows',
         label: { zh: '能发起工作的代码库账号', en: 'Repository accounts that may originate work' },
-        columns: [{ key: 'id', type: 'text', label: { zh: '账号', en: 'Account' }, pattern: '[A-Za-z0-9\\-]+' }],
+        columns: [{ key: 'id', type: 'text', label: { zh: '账号', en: 'Account' }, pattern: '[A-Za-z0-9._\\-]+' }],
       },
       {
         key: 'bots',
@@ -178,9 +192,9 @@ export const repositoryKind: SourceKind<RepositoryConfig> = {
         label: { zh: '评论可以成为候选的机器人', en: 'Bots whose comments may become candidates' },
         hint: {
           zh: '名单里的机器人账号（例如 dependabot[bot]）的评论在来源收到时成为推断的候选，交给评估：评论 @ 了智能体，或者打开了“接收仓库里的评论”。它们不能发起明确的请求，也不能停止工单；其他机器人的评论不接收。',
-          en: 'A comment of a bot account on this list becomes an inferred candidate when received. Such a comment never makes an explicit request or stops a ticket.',
+          en: 'A comment of a bot account on this list, such as dependabot[bot], becomes an inferred candidate for an assessment when the Source receives it: when it mentions the agent, or with Receive comments in the repository on. Such a comment never makes an explicit request or stops a ticket; other bots\' comments are not admitted.',
         },
-        columns: [{ key: 'id', type: 'text', label: { zh: '账号', en: 'Account' }, pattern: '[A-Za-z0-9\\-]+(\\[bot\\])?' }],
+        columns: [{ key: 'id', type: 'text', label: { zh: '账号', en: 'Account' }, pattern: '[A-Za-z0-9._\\-]+(\\[bot\\])?' }],
       },
     ],
     explicit: { zh: '名单里的账号在 Issue 或评论里 @ 智能体的账号。', en: 'An account on the list mentions the agent\'s account in an Issue or a comment.' },
@@ -213,6 +227,7 @@ export const repositoryKind: SourceKind<RepositoryConfig> = {
       { key: 'DSH_SUPERAGENT_GITHUB_COMMIT_EMAIL', description: { zh: '代码库提交邮箱', en: 'The commit email for repository commits' } },
       { key: 'DSH_SUPERAGENT_GITHUB_NUMBER', description: { zh: '工单来源的 Issue 或 PR 编号；不是从代码库来时为空', en: 'Issue or PR number that started the ticket; empty otherwise' } },
       { key: 'DSH_SUPERAGENT_GITHUB_PR_HEAD', description: { zh: '工单来源 PR 的引用，写作 refs/pull/<n>/head', en: 'Pull request ref when started from a PR' } },
+      { key: 'DSH_SUPERAGENT_GITEA_URL', description: { zh: 'Gitea 平台地址；仅在使用 Gitea 时有值', en: 'Gitea base URL when the repository platform is Gitea; empty otherwise' } },
     ],
     values: ({ deployment, trigger }) => {
       const number = trigger?.threads[0]?.source === SOURCE ? Number(trigger.meta.number) || 0 : 0
@@ -222,6 +237,7 @@ export const repositoryKind: SourceKind<RepositoryConfig> = {
         DSH_SUPERAGENT_GITHUB_COMMIT_EMAIL: deployment.github.noreply,
         DSH_SUPERAGENT_GITHUB_NUMBER: number ? String(number) : '',
         DSH_SUPERAGENT_GITHUB_PR_HEAD: number && trigger?.meta.isPr === true ? `refs/pull/${number}/head` : '',
+        DSH_SUPERAGENT_GITEA_URL: deployment.provider === 'gitea' && deployment.gitea ? deployment.gitea.baseUrl : '',
       }
     },
   },

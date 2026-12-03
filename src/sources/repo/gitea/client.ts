@@ -13,6 +13,7 @@ export interface GiteaUser {
 
 export interface GiteaRepo {
   full_name: string
+  default_branch?: string
   html_url?: string
   permissions?: { push?: boolean; pull?: boolean; admin?: boolean }
 }
@@ -23,6 +24,8 @@ export interface GiteaComment {
   created_at: string
   updated_at?: string
   html_url?: string
+  issue_url?: string
+  pull_request_url?: string
   user?: GiteaUser
 }
 
@@ -51,7 +54,7 @@ export interface GiteaPull {
   created_at: string
   updated_at: string
   user?: GiteaUser
-  head?: { sha?: string; ref?: string }
+  head?: { sha?: string; ref?: string; repo?: { full_name?: string } | null }
   base?: { sha?: string; ref?: string }
 }
 
@@ -108,16 +111,94 @@ export const getGiteaRepo = (
   fetchImpl: FetchLike = fetch,
 ): Promise<GiteaRepo> => giteaRequest<GiteaRepo>(baseUrl, token, `/repos/${repository}`, {}, fetchImpl)
 
-export const listGiteaNotifications = (
+export async function listGiteaNotifications(
   baseUrl: string,
   token: string,
   since: string | undefined,
   fetchImpl: FetchLike = fetch,
-): Promise<GiteaNotification[]> => {
-  const qs = new URLSearchParams({ limit: '50' })
-  if (since) qs.set('since', since)
-  return giteaRequest<GiteaNotification[]>(baseUrl, token, `/notifications?${qs.toString()}`, {}, fetchImpl)
+): Promise<GiteaNotification[]> {
+  const all: GiteaNotification[] = []
+  const limit = 50
+  for (let page = 1; ; page++) {
+    const qs = new URLSearchParams({ all: 'true', limit: String(limit), page: String(page) })
+    if (since) qs.set('since', since)
+    const batch = await giteaRequest<GiteaNotification[]>(baseUrl, token, `/notifications?${qs.toString()}`, {}, fetchImpl)
+    all.push(...batch)
+    if (batch.length < limit) break
+  }
+  return all
 }
+
+export async function listGiteaIssues(
+  baseUrl: string,
+  token: string,
+  repository: string,
+  since: string | undefined,
+  type?: 'issues' | 'pulls',
+  fetchImpl: FetchLike = fetch,
+): Promise<GiteaIssue[]> {
+  const all: GiteaIssue[] = []
+  const limit = 50
+  for (let page = 1; ; page++) {
+    const qs = new URLSearchParams({ state: 'all', limit: String(limit), page: String(page) })
+    if (since) qs.set('since', since)
+    if (type) qs.set('type', type)
+    const batch = await giteaRequest<GiteaIssue[]>(baseUrl, token, `/repos/${repository}/issues?${qs.toString()}`, {}, fetchImpl)
+    all.push(...batch)
+    if (batch.length < limit) break
+  }
+  return all
+}
+
+export async function listGiteaRepoComments(
+  baseUrl: string,
+  token: string,
+  repository: string,
+  since: string | undefined,
+  fetchImpl: FetchLike = fetch,
+): Promise<GiteaComment[]> {
+  const all: GiteaComment[] = []
+  const limit = 50
+  for (let page = 1; ; page++) {
+    const qs = new URLSearchParams({ limit: String(limit), page: String(page) })
+    if (since) qs.set('since', since)
+    const batch = await giteaRequest<GiteaComment[]>(baseUrl, token, `/repos/${repository}/issues/comments?${qs.toString()}`, {}, fetchImpl)
+    all.push(...batch)
+    if (batch.length < limit) break
+  }
+  return all
+}
+
+export const getGiteaBranchHead = (
+  baseUrl: string,
+  token: string,
+  repository: string,
+  branch: string,
+  fetchImpl: FetchLike = fetch,
+): Promise<{ commit?: { id?: string } }> =>
+  giteaRequest<{ commit?: { id?: string } }>(baseUrl, token, `/repos/${repository}/branches/${encodeURIComponent(branch)}`, {}, fetchImpl)
+
+export interface GiteaContentEntry {
+  name: string
+  type: 'file' | 'dir' | string
+  content?: string
+  encoding?: string
+}
+
+export const getGiteaContents = (
+  baseUrl: string,
+  token: string,
+  repository: string,
+  filePath: string,
+  fetchImpl: FetchLike = fetch,
+): Promise<GiteaContentEntry | GiteaContentEntry[]> =>
+  giteaRequest<GiteaContentEntry | GiteaContentEntry[]>(
+    baseUrl,
+    token,
+    `/repos/${repository}/contents/${filePath.split('/').map(encodeURIComponent).join('/')}`,
+    {},
+    fetchImpl,
+  )
 
 export const getGiteaIssue = (
   baseUrl: string,

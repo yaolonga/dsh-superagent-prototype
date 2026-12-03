@@ -1,7 +1,7 @@
 /** Read-only GitHub repository, conversation, and CI check inspection for assessments and workers. */
 import { z } from 'zod'
 import { validItems, type Commands, type Tally } from '../../../infra/commands.ts'
-import { giteaConversationPage, pullGiteaChecks, readGitea } from '../gitea/read.ts'
+import { giteaConversationPage, pullGiteaChecks, readGitea, readGiteaPath } from '../gitea/read.ts'
 import { ciCounts, ciFact, ciFailures, ciSummary, type CiSnapshot } from '../common.ts'
 import { CommentSchema, IssueSchema, isHumanLogin, reviewPlace, type GithubComment } from './trigger.ts'
 import type { ContextMessage, ThreadContext } from '../../kind.ts'
@@ -13,6 +13,7 @@ const StatusSchema = z.looseObject({ context: z.string(), state: z.string() })
 
 /** Reads a non-hidden file or directory listing from the repository's default branch via the GitHub API; hidden entries and `node_modules` are rejected. */
 export async function readRepositoryPath(commands: Commands, path: string, kind: 'file' | 'directory'): Promise<string> {
+  if (commands.deployment.provider === 'gitea') return readGiteaPath(commands, path, kind)
   const parts = path.split('/').filter(part => part && part !== '.')
   if (parts.some(part => part === '..' || part.startsWith('.') || part === 'node_modules')) throw new Error('Only non-hidden repository source paths are available')
   const resource = `contents/${parts.map(encodeURIComponent).join('/')}`

@@ -5,8 +5,13 @@ import { join } from 'node:path'
 import { Store } from '../src/app/store.ts'
 import { Prompts, defaultPrompts } from '../src/app/prompts.ts'
 import { FORGE_OPTIONS, forgeProvider, normalizeForgeBaseUrl } from '../src/sources/repo/provider.ts'
-import { getGiteaRepo, getGiteaUser, createGiteaIssueComment } from '../src/sources/repo/gitea/client.ts'
+import { getGiteaRepo, getGiteaUser, createGiteaIssueComment, listGiteaNotifications } from '../src/sources/repo/gitea/client.ts'
 import { pullGiteaChecks } from '../src/sources/repo/gitea/read.ts'
+import { readGiteaPull } from '../src/sources/repo/gitea/pull.ts'
+import { readRepositoryPath } from '../src/sources/repo/github/read.ts'
+import { issueTrigger, mentions } from '../src/sources/repo/github/trigger.ts'
+import { agentPull, pullEndNotices } from '../src/sources/repo/github/pull.ts'
+import { repositoryKind, RepositoryConfigSchema } from '../src/sources/repo/index.ts'
 import { GithubAccountsSchema, resolveDeployment } from '../src/deployment.ts'
 import { sendGithub } from '../src/sources/repo/github/channel.ts'
 
@@ -96,7 +101,7 @@ describe('ForgeProvider strategy & Gitea support', () => {
       id: 'reply_1',
       kind: 'reply',
       text: 'Fixed on Gitea',
-      channel: { source: 'github', thread: 'github:12', address: { number: '12' } },
+      channel: { source: 'github', thread: 'github:gitea:https://git.example.com:org/app:12', address: { number: '12', provider: 'gitea', baseUrl: 'https://git.example.com', repository: 'org/app' } },
     })
     expect(sent).toBe('sent')
     expect(calls.some(c => c.method === 'POST' && String(c.url).endsWith('/issues/12/comments'))).toBe(true)
@@ -113,5 +118,118 @@ describe('ForgeProvider strategy & Gitea support', () => {
       store.close()
       rmSync(dir, { recursive: true, force: true })
     }
+  })
+
+  it('isolates Gitea triggers/channels from GitHub, paginates notifications, reads contents, and enforces mention/account/fork rules', async () => {
+    // 1. Cross-provider reply isolation & Trigger/Thread isolation
+    const ghIssue = issueTrigger({ number: 12, title: 'T', body: 'B', html_url: 'https://github.com/a/b/issues/12', created_at: '2026-12-03T00:00:00Z', user: { login: 'u' } }, 'bot')
+    const gtIssue = issueTrigger({ number: 12, title: 'T', body: 'B', html_url: 'https://git.example.com/a/b/issues/12', created_at: '2026-12-03T00:00:00Z', user: { login: 'u' } }, 'bot', { provider: 'gitea', baseUrl: 'https://git.example.com', repository: 'a/b' })
+    expect(ghIssue.id).not.toBe(gtIssue.id)
+    expect(ghIssue.threads[0]!.id).not.toBe(gtIssue.threads[0]!.id)
+
+    let posted = 0
+    vi.stubGlobal('fetch', async (_url: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === 'POST') posted++
+      return new Response('[]', { status: 200 })
+    })
+    const staleGitHubReply = await sendGithub({
+      commands: {
+        deployment: {
+          provider: 'gitea',
+          repository: 'a/b',
+          github: { cli: '', login: 'bot', noreply: 'bot@example.com' },
+          gitea: { baseUrl: 'https://git.example.com', token: 'tok', login: 'bot', noreply: 'bot@example.com' },
+        },
+      } as never,
+    }, {
+      id: 'old_gh_12',
+      kind: 'reply',
+      text: 'stale reply',
+      channel: { source: 'github', thread: 'github:12', address: { number: '12', url: 'https://github.com/a/b/issues/12' } },
+    })
+    expect(staleGitHubReply).toBe('gone')
+    expect(posted).toBe(0)
+
+    const cfg = RepositoryConfigSchema.parse({ provider: 'gitea', repository: 'a/b', baseUrl: 'https://git.example.com', token: 'tok' })
+    expect(repositoryKind.channel!.allowed!({ number: '12', url: 'https://github.com/a/b/issues/12' }, cfg)).toBe(false)
+    expect(repositoryKind.channel!.allowed!({ number: '12', provider: 'gitea', baseUrl: 'https://git.example.com', repository: 'a/b' }, cfg)).toBe(true)
+
+    // 2. Notification pagination (>50 items) & `all=true`
+    const page1 = Array.from({ length: 50 }, (_, i) => ({ id: i + 1, unread: false, updated_at: '2026-12-03T00:00:00Z' }))
+    const page2 = [{ id: 51, unread: true, updated_at: '2026-12-03T00:01:00Z' }]
+    const notifUrls: string[] = []
+    const notifFetch: typeof fetch = async (input) => {
+      const url = String(input)
+      notifUrls.push(url)
+      if (url.includes('page=1')) return new Response(JSON.stringify(page1), { status: 200 })
+      return new Response(JSON.stringify(page2), { status: 200 })
+    }
+    const allNotifs = await listGiteaNotifications('https://git.example.com', 'tok', '2026-12-02T00:00:00Z', notifFetch)
+    expect(allNotifs).toHaveLength(51)
+    expect(notifUrls[0]).toContain('all=true')
+
+    // 3. `readRepositoryPath` routing to Gitea contents API
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.endsWith('/contents/src/app.ts')) {
+        return new Response(JSON.stringify({ name: 'app.ts', type: 'file', encoding: 'base64', content: Buffer.from('hello').toString('base64') }), { status: 200 })
+      }
+      if (url.endsWith('/contents/src')) {
+        return new Response(JSON.stringify([{ name: 'app.ts', type: 'file' }, { name: '.secret', type: 'file' }]), { status: 200 })
+      }
+      return new Response('err', { status: 404 })
+    })
+    const giteaCmds = {
+      deployment: {
+        provider: 'gitea',
+        repository: 'a/b',
+        github: { cli: '', login: 'bot', noreply: '' },
+        gitea: { baseUrl: 'https://git.example.com', token: 'tok', login: 'bot', noreply: '' },
+      },
+    } as never
+    expect(await readRepositoryPath(giteaCmds, 'src/app.ts', 'file')).toBe('hello')
+    expect(await readRepositoryPath(giteaCmds, 'src', 'directory')).toBe('app.ts')
+
+    // 4. Mention dot-boundary & Gitea account schema
+    expect(mentions('hi @agent.helper', 'agent')).toBe(false)
+    expect(mentions('hi @agent please check', 'agent')).toBe(true)
+    expect(() => repositoryKind.policy!.schema.parse({
+      allowed: [{ id: 'alice.smith' }],
+      bots: [{ id: 'build_bot' }],
+    })).not.toThrow()
+
+    // 5. Fork PR fidelity (`head.repo` not forged) & Gitea end-notice URL & env var
+    vi.stubGlobal('fetch', async () => new Response(JSON.stringify({
+      number: 9,
+      state: 'open',
+      user: { login: 'bot' },
+      head: { sha: 's1', ref: 'feat-x', repo: { full_name: 'fork/b' } },
+      created_at: '2026-12-03T00:00:00Z',
+    }), { status: 200 }))
+    const forkPr = await readGiteaPull({ deployment: { provider: 'gitea', repository: 'a/b', gitea: { baseUrl: 'https://git.example.com', token: 'tok', login: 'bot', noreply: '' } } } as never, 9)
+    expect(agentPull(forkPr, { github: { cli: '', login: 'bot', noreply: '' }, repository: 'a/b' })).toBe(false)
+
+    const notices = pullEndNotices({
+      id: 't1',
+      title: 'T',
+      decisionId: 'd1',
+      mandate: { strength: 'explicit', policyVersion: '1', basis: { via: 'addressed', addressed: 'mention' }, actor: { source: 'dingtalk', id: 'u1' }, scope: 's' },
+      channels: [{ source: 'dingtalk', thread: 'dingtalk:c:m', address: { conversationId: 'c', conversationType: '2', senderId: 'u1' } }],
+      assignments: [],
+      inputs: [],
+      undelivered: [],
+      follows: [{ thread: 'github:gitea:https://git.example.com:a/b:9', own: true, closed: { at: '2026-12-03T01:00:00Z', outcome: 'merged' } }],
+      ended: { at: '2026-12-03T01:00:00Z', by: 'executor', outcome: 'merged' },
+      createdAt: '2026-12-03T00:00:00Z',
+      updatedAt: '2026-12-03T01:00:00Z',
+      origin: { triggerId: 'tr1', triggerIds: ['tr1'] },
+    }, 'fix bug', 'a/b', 'https://git.example.com')
+    expect(notices[0]!.text).toContain('https://git.example.com/a/b/pulls/9')
+
+    const envVals = repositoryKind.environment!.values({
+      deployment: { stateDir: '/s', promptMaxChars: {} as never, admissionContextMaxPages: {} as never, admissionContextTimeoutMs: {} as never, provider: 'gitea', repository: 'a/b', github: { cli: '', login: 'bot', noreply: '' }, gitea: { baseUrl: 'https://git.example.com', token: 'tok', login: 'bot', noreply: '' } },
+      config: cfg,
+    })
+    expect(envVals.DSH_SUPERAGENT_GITEA_URL).toBe('https://git.example.com')
   })
 })

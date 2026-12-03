@@ -21,7 +21,10 @@ export async function sendGithub(host: Pick<SourceContext, 'commands'>, message:
   const { commands } = host
   if (commands.deployment.provider === 'gitea') return sendGitea(host, message)
   const { repository, github } = commands.deployment
-  const number = Number(message.channel.address.number)
+  const addr = message.channel.address
+  if (addr.provider && addr.provider !== 'github') return 'gone'
+  if (addr.repository && !sameName(addr.repository, repository)) return 'gone'
+  const number = Number(addr.number)
   if (!number) throw new Error('Missing GitHub reply target')
   const marker = replyMarker(message.id)
 

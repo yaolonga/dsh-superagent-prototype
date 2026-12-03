@@ -1,8 +1,27 @@
 /** Read-only Gitea issue, PR, comment, and commit-status inspection for assessments and workers. */
 import type { Commands } from '../../../infra/commands.ts'
-import { getGiteaIssue, getGiteaPull, listGiteaCommitStatuses, listGiteaIssueComments } from './client.ts'
+import { getGiteaContents, getGiteaIssue, getGiteaPull, listGiteaCommitStatuses, listGiteaIssueComments } from './client.ts'
 import type { CiSnapshot } from '../common.ts'
 import type { ContextMessage } from '../../kind.ts'
+
+export async function readGiteaPath(commands: Commands, path: string, kind: 'file' | 'directory'): Promise<string> {
+  const gitea = commands.deployment.gitea
+  if (!gitea) throw new Error('Missing Gitea deployment configuration')
+  const parts = path.split('/').filter(part => part && part !== '.')
+  if (parts.some(part => part === '..' || part.startsWith('.') || part === 'node_modules')) {
+    throw new Error('Only non-hidden repository source paths are available')
+  }
+  const result = await getGiteaContents(gitea.baseUrl, gitea.token, commands.deployment.repository, parts.join('/'))
+  if (kind === 'file') {
+    if (Array.isArray(result) || result.type !== 'file') throw new Error(`${path} is not a file`)
+    if (result.encoding === 'base64' && typeof result.content === 'string') {
+      return Buffer.from(result.content.replace(/\s+/g, ''), 'base64').toString('utf8')
+    }
+    return result.content ?? ''
+  }
+  if (!Array.isArray(result)) throw new Error(`${path} is not a directory`)
+  return result.map(entry => entry.name).filter(name => !name.startsWith('.') && name !== 'node_modules').sort().join('\n')
+}
 
 export async function pullGiteaChecks(
   baseUrl: string,

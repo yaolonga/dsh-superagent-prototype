@@ -114,6 +114,17 @@ export async function writeEnvironment(deployment: Pick<Deployment, 'stateDir' |
       `  printf 'username=%s\\npassword=%s\\n' ${shellQuote(gitea.login)} ${shellQuote(gitea.token)}`,
       'fi',
     ].join('\n'))
+    await shim('gitea-api', [
+      'method=${1:?method required}',
+      'endpoint=${2:?endpoint required}',
+      'body=${3:-}',
+      `url=${shellQuote(`${gitea.baseUrl.replace(/\/+$/, '')}/api/v1`)}/"$endpoint"`,
+      'if [ -n "$body" ]; then',
+      `  exec curl -fsS -X "$method" -H ${shellQuote(`Authorization: token ${gitea.token}`)} -H "Content-Type: application/json" -d "$body" "$url"`,
+      'else',
+      `  exec curl -fsS -X "$method" -H ${shellQuote(`Authorization: token ${gitea.token}`)} "$url"`,
+      'fi',
+    ].join('\n'))
     credentialSection = [
       `[credential "${origin}"]`, `\thelper = ${gitQuote(helperPath)}`,
       `[url "${origin}/"]`, `\tinsteadOf = git@${host}:`, `\tinsteadOf = ssh://git@${host}/`,

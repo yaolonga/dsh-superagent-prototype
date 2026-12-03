@@ -5,7 +5,8 @@ import type { Deployment } from '../../../deployment.ts'
 import { sameName } from '../../../infra/text.ts'
 import { readGiteaPull } from '../gitea/pull.ts'
 import type { SourceContext } from '../../host.ts'
-import { githubPage, SOURCE, UserSchema } from './trigger.ts'
+import { githubPage, repoThreadId, SOURCE, UserSchema, type ForgeOrigin } from './trigger.ts'
+import { normalizeForgeBaseUrl } from '../provider.ts'
 
 const PullSchema = z.looseObject({
   title: z.string().optional(), state: z.string(), html_url: z.string(), user: UserSchema,
@@ -18,7 +19,13 @@ export const readPull = async (ctx: SourceContext, number: number, signal?: Abor
   if (ctx.deployment.provider === 'gitea') return readGiteaPull(ctx, number)
   return { ...await ctx.commands.withSignal(signal).api(PullSchema, `pulls/${number}`), number }
 }
-const pullNumber = (thread: string): number | undefined => thread.startsWith(`${SOURCE}:`) ? Number(thread.slice(SOURCE.length + 1)) : undefined
+const pullNumber = (thread: string): number | undefined => {
+  if (!thread.startsWith(`${SOURCE}:`)) return undefined
+  const rest = thread.slice(SOURCE.length + 1)
+  if (/^\d+$/.test(rest)) return Number(rest)
+  const giteaMatch = /^gitea:.*:(\d+)$/.exec(rest)
+  return giteaMatch ? Number(giteaMatch[1]) : undefined
+}
 export const pullsOf = (ticket: Pick<Ticket, 'follows'>, open = false): number[] =>
   (ticket.follows ?? []).filter(item => !open || !item.closed).flatMap(item => pullNumber(item.thread) ?? [])
 export const pullOf = (ticket: Pick<Ticket, 'follows'>): number | undefined => pullsOf(ticket, true).at(-1) ?? pullsOf(ticket).at(-1)
@@ -35,6 +42,15 @@ const AUTO_MERGE_ON: ThreadFact = { label: { zh: '自动合并', en: 'Auto-merge
  * Validates and binds an open PR to a ticket when the PR is either the ticket's origin PR or an agent-authored PR on the ticket's branch, enforcing that one PR binds to at most one open ticket.
  * Returns an error message when binding is rejected, or undefined when the PR is bound or when the PR is not open (which is not an error).
  */
+const originOf = (deployment: SourceContext['deployment']): ForgeOrigin | undefined =>
+  deployment.provider === 'gitea' && deployment.gitea
+    ? { provider: 'gitea', baseUrl: deployment.gitea.baseUrl, repository: deployment.repository }
+    : undefined
+
+const pullThreadId = (ctx: SourceContext, number: number): string => repoThreadId(number, originOf(ctx.deployment))
+
+const pullThreadKey = (ctx: SourceContext, number: number): string => `${SOURCE}:${pullThreadId(ctx, number)}`
+
 export function claimPull(ctx: SourceContext, ticketId: string, pr: Pull): string | undefined {
   const ticket = ctx.tickets.get(ticketId)
   if (!ticket || !liveTicket(ticket)) return 'Ticket ended because its PR was closed'
@@ -47,7 +63,8 @@ export function claimPull(ctx: SourceContext, ticketId: string, pr: Pull): strin
   }
   const owner = ctx.tickets.open().find(item => pullsOf(item, true).includes(pr.number))
   if (owner && owner.id !== ticketId) return 'PR already belongs to another active ticket'
-  const follow = ticket.follows?.find(item => item.thread === `${SOURCE}:${pr.number}`)
+  const expectedKey = pullThreadKey(ctx, pr.number)
+  const follow = ticket.follows?.find(item => item.thread === expectedKey)
   if (pr.state === 'open' && (!follow || follow.closed || (opened && !follow.own))) bind(ctx, ticketId, pr, opened)
   return undefined
 }
@@ -63,17 +80,19 @@ export async function observePull(ctx: SourceContext, pr: Pull): Promise<boolean
   else {
     const candidates = agentPull(pr, ctx.deployment) ? ctx.tickets.open().filter(ticket => ticketBranch(ticket, pr.head.ref)) : []
     const ticket = candidates.length === 1 ? candidates[0]! : undefined
+    const expectedKey = pullThreadKey(ctx, pr.number)
     // A PR the ticket followed until it closed, and that is open again, is followed again.
-    const reopened = ticket?.follows?.some(item => item.thread === `${SOURCE}:${pr.number}` && item.closed)
+    const reopened = ticket?.follows?.some(item => item.thread === expectedKey && item.closed)
     if (ticket && (reopened || pullsOf(ticket, true).every(number => number === pr.number))) claimPull(ctx, ticket.id, pr)
   }
-  ctx.threads.describe(`github:${pr.number}`, { facts: { autoMerge: !ended && pr.auto_merge != null ? AUTO_MERGE_ON : null } })
+  ctx.threads.describe(pullThreadKey(ctx, pr.number), { facts: { autoMerge: !ended && pr.auto_merge != null ? AUTO_MERGE_ON : null } })
   return ended
 }
 function bind(ctx: SourceContext, ticketId: string, pr: Pull, own: boolean): void {
+  const id = pullThreadId(ctx, pr.number)
   ctx.atomic(() => {
-    ctx.tickets.bindThread(ticketId, { source: SOURCE, id: String(pr.number) }, own)
-    ctx.threads.patch(`github:${pr.number}`, { number: pr.number, isPr: true, url: pr.html_url, prAuthor: pr.user.login })
+    ctx.tickets.bindThread(ticketId, { source: SOURCE, id }, own)
+    ctx.threads.patch(`${SOURCE}:${id}`, { number: pr.number, isPr: true, url: pr.html_url, prAuthor: pr.user.login })
   })
 }
 /**
@@ -83,21 +102,21 @@ function bind(ctx: SourceContext, ticketId: string, pr: Pull, own: boolean): voi
 function closePull(ctx: SourceContext, pr: Pull): void {
   if (!ctx.tickets.open().some(ticket => pullsOf(ticket, true).includes(pr.number))) return
   const at = pr.merged_at ?? pr.closed_at ?? new Date().toISOString()
-  ctx.tickets.threadClosed({ source: SOURCE, id: String(pr.number) }, pr.merged ? 'merged' : 'closed', at)
+  ctx.tickets.threadClosed({ source: SOURCE, id: pullThreadId(ctx, pr.number) }, pr.merged ? 'merged' : 'closed', at)
 }
 /**
  * Builds idempotent outbound notices for IM conversations when a ticket ends with its PR (selecting the last-closed PR it
  * opened, else the last one it followed). The notice language follows the ticket's source request: Chinese when it contains
  * Han characters and no kana, otherwise English.
  */
-export function pullEndNotices(ticket: Ticket, request: string, repository: string): OutboundMessage[] {
+export function pullEndNotices(ticket: Ticket, request: string, repository: string, giteaBaseUrl?: string): OutboundMessage[] {
   const outcome = ticket.ended?.outcome
   const follows = (ticket.follows ?? []).filter(item => item.closed && pullNumber(item.thread) !== undefined)
   const latest = (items: Follow[]) => items.sort((a, b) => b.closed!.at.localeCompare(a.closed!.at))[0]
   const follow = latest(follows.filter(item => item.own)) ?? latest(follows)
   if ((outcome !== 'merged' && outcome !== 'closed') || !follow) return []
   const number = pullNumber(follow.thread)!
-  const url = githubPage(repository, number, true)
+  const url = giteaBaseUrl ? `${normalizeForgeBaseUrl(giteaBaseUrl)}/${repository}/pulls/${number}` : githubPage(repository, number, true)
   const chinese = /\p{Script=Han}/u.test(request) && !/[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(request)
   const text = chinese
     ? outcome === 'merged' ? `[PR #${number}](${url}) 已合并。` : `[PR #${number}](${url}) 已关闭，未合并。`

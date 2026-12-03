@@ -2,7 +2,7 @@
 import { key, type ThreadFact } from '../../core/index.ts'
 import { sameName } from '../../infra/text.ts'
 import { KV } from '../../kv.ts'
-import { ciTrigger } from './github/trigger.ts'
+import { ciTrigger, repoThreadId, SOURCE, type ForgeOrigin } from './github/trigger.ts'
 import type { Pull } from './github/pull.ts'
 import type { SourceContext } from '../host.ts'
 
@@ -55,17 +55,23 @@ export async function reconcilePullCi(
   number: number,
   pr: Pull,
   snapshot: CiSnapshot,
+  origin?: ForgeOrigin,
 ): Promise<void> {
   const fingerprint = key(JSON.stringify(snapshot))
-  const previous = ctx.state.get(KV.github.ci(number))
+  const ciKey = origin?.provider === 'gitea'
+    ? key('gitea-ci', origin.baseUrl ?? '', origin.repository ?? '', String(number))
+    : number
+  const stateKey = typeof ciKey === 'number' ? KV.github.ci(ciKey) : KV.github.ci(number)
+  const previous = ctx.state.get(stateKey)
+  const threadId = repoThreadId(number, origin)
   if (previous?.fingerprint === fingerprint) {
-    ctx.threads.describe(`github:${number}`, { facts: { ci: ciFact(ciCounts(snapshot)) } })
+    ctx.threads.describe(`${SOURCE}:${threadId}`, { facts: { ci: ciFact(ciCounts(snapshot)) } })
     return
   }
   const revision = previous ? previous.revision + 1 : 0
-  if (previous) await ctx.receive(ciTrigger(pr, revision, ciSummary(snapshot, `PR #${number}`, `github/pulls/${number}/checks`)))
-  ctx.state.set(KV.github.ci(number), { fingerprint, revision })
-  ctx.threads.describe(`github:${number}`, { facts: { ci: ciFact(ciCounts(snapshot)) } })
+  if (previous) await ctx.receive(ciTrigger(pr, revision, ciSummary(snapshot, `PR #${number}`, `github/pulls/${number}/checks`), origin))
+  ctx.state.set(stateKey, { fingerprint, revision })
+  ctx.threads.describe(`${SOURCE}:${threadId}`, { facts: { ci: ciFact(ciCounts(snapshot)) } })
 }
 
 /** Sets a repository Issue/PR thread's display title and `#number` fact. */

@@ -18,6 +18,10 @@ export async function readGiteaPull(ctx: SourceContext, number: number): Promise
     created_at: pr.created_at,
     merged: pr.merged ?? false,
     merged_at: pr.merged_at ?? null,
-    head: { sha: pr.head?.sha ?? '', ref: pr.head?.ref ?? '', repo: { full_name: ctx.deployment.repository } },
+    head: {
+      sha: pr.head?.sha ?? '',
+      ref: pr.head?.ref ?? '',
+      repo: pr.head?.repo?.full_name ? { full_name: pr.head.repo.full_name } : null,
+    },
   }
 }

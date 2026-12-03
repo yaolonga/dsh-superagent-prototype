@@ -1,6 +1,6 @@
 /** Normalizes DingTalk Stream bot payloads (text, picture, richText, and replies) into domain Triggers. */
-import { key, threadKey, type ChannelRef, type Trigger } from '../core/index.ts'
-import type { DingTalkBotMessage, DingTalkMessageContent, DingTalkRepliedMessage } from './dingtalk-client.ts'
+import { key, threadKey, type ChannelRef, type Trigger } from '../../core/index.ts'
+import type { DingTalkBotMessage, DingTalkMessageContent, DingTalkRepliedMessage } from './client.ts'
 
 export const SOURCE = 'dingtalk'
 

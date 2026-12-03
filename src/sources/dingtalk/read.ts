@@ -1,9 +1,9 @@
 /** Trigger-scoped DingTalk context reader backed by local retained conversation history and reply summaries. */
-import type { Trigger } from '../core/index.ts'
-import { family } from '../kv.ts'
-import { dingtalkImageKeys, readDingTalkAdmissionImage } from './dingtalk-image.ts'
-import { dingtalkRef, SOURCE, type DingTalkRef } from './dingtalk-trigger.ts'
-import type { ContextMessage, ThreadContext } from './kind.ts'
+import type { Trigger } from '../../core/index.ts'
+import { family } from '../../kv.ts'
+import { dingtalkImageKeys, readDingTalkAdmissionImage } from './image.ts'
+import { dingtalkRef, SOURCE, type DingTalkRef } from './trigger.ts'
+import type { ContextMessage, ThreadContext } from '../kind.ts'
 
 export interface DingTalkStoredMessage {
   id: string

@@ -9,8 +9,8 @@ import {
   openDingTalkStream,
   sendDingTalkMessage,
   streamAck,
-} from '../src/sources/dingtalk-client.ts'
-import { processDingTalkMessage } from '../src/sources/dingtalk-loops.ts'
+} from '../src/sources/dingtalk/client.ts'
+import { processDingTalkMessage } from '../src/sources/dingtalk/loops.ts'
 import { KV } from '../src/kv.ts'
 import {
   clearDingTalkHistory,

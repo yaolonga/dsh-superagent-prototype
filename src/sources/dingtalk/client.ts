@@ -4,8 +4,8 @@
  */
 import { readFile } from 'node:fs/promises'
 import { basename, extname } from 'node:path'
-import type { OutboundMessage } from '../core/index.ts'
-import { checkedImText } from '../infra/text.ts'
+import type { OutboundMessage } from '../../core/index.ts'
+import { checkedImText } from '../../infra/text.ts'
 
 export interface DingTalkRichTextPart {
   text?: string

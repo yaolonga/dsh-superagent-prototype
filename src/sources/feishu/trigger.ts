@@ -1,7 +1,7 @@
 /** Normalizes Feishu live events, chat history items, and topic replies into domain Triggers. */
 import { z } from 'zod'
-import { key, type ChannelRef, type Trigger } from '../core/index.ts'
-import type { FeishuMessage, FeishuRef } from './feishu-read.ts'
+import { key, type ChannelRef, type Trigger } from '../../core/index.ts'
+import type { FeishuMessage, FeishuRef } from './read.ts'
 
 export const SOURCE = 'feishu'
 /** Constructs a Feishu reply channel address; records `direct` explicitly because both group and direct chat IDs start with `oc_`. */

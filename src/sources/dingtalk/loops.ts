@@ -1,17 +1,17 @@
 /** DingTalk background Stream loop: maintains WebSocket connection, caches chat labels and history, and dispatches triggers. */
 import { setTimeout as delay } from 'node:timers/promises'
-import { threadKey, type Trigger } from '../core/index.ts'
-import { KV } from '../kv.ts'
+import { threadKey, type Trigger } from '../../core/index.ts'
+import { KV } from '../../kv.ts'
 import {
   openDingTalkStream,
   streamAck,
   type DingTalkBotMessage,
   type StreamFrame,
-} from './dingtalk-client.ts'
-import { bindDingTalkCredentials, bindDingTalkState, recordDingTalkTrigger } from './dingtalk-read.ts'
-import { dingtalkTrigger, SOURCE } from './dingtalk-trigger.ts'
-import { dingtalkKind, type DingTalkConfig } from './dingtalk.ts'
-import { health, type SourceContext } from './host.ts'
+} from './client.ts'
+import { bindDingTalkCredentials, bindDingTalkState, recordDingTalkTrigger } from './read.ts'
+import { dingtalkTrigger, SOURCE } from './trigger.ts'
+import { dingtalkKind, type DingTalkConfig } from './index.ts'
+import { health, type SourceContext } from '../host.ts'
 
 const MAX_CACHED_LABELS = 200
 

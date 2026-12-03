@@ -1,8 +1,8 @@
 /** DingTalk outbound channel: sends replies via OpenAPI / SessionWebhook and constructs channel links. */
-import type { OutboundMessage } from '../core/index.ts'
-import { sendDingTalkMessage } from './dingtalk-client.ts'
-import { dingtalkTriggerId } from './dingtalk-trigger.ts'
-import type { ChannelLink } from './kind.ts'
+import type { OutboundMessage } from '../../core/index.ts'
+import { sendDingTalkMessage } from './client.ts'
+import { dingtalkTriggerId } from './trigger.ts'
+import type { ChannelLink } from '../kind.ts'
 
 export async function sendDingTalk(
   message: OutboundMessage,

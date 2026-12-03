@@ -2,7 +2,7 @@
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { ImageAttachmentRef, ImageMediaType } from '@deepseek-ai/dsh-attachment'
 import type {} from '@deepseek-ai/dsh-llm'
-import { downloadDingTalkFile, type FetchLike } from './dingtalk-client.ts'
+import { downloadDingTalkFile, type FetchLike } from './client.ts'
 
 const IMAGE_TAG_RE = /\[dingtalk-image:([^\]]+)\]/g
 

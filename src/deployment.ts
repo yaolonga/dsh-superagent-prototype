@@ -7,6 +7,8 @@ import s from '@deepseek-ai/schemastery'
 import { z } from 'zod'
 import type { SubprocessRuntime } from '@deepseek-ai/dsh-subprocess'
 import { runAsWorker, sameDirectory, withoutDirectory, workerBin } from './infra/environment.ts'
+import { getGiteaRepo, getGiteaUser } from './forge/gitea-client.ts'
+import { normalizeForgeBaseUrl, type ForgeKind } from './forge/provider.ts'
 import { SetupError } from './setup.ts'
 
 const reason = (error: unknown): string => error instanceof Error ? error.message : String(error)
@@ -43,16 +45,21 @@ export function machineOf(config: DeploymentConfig): Machine {
 }
 
 export const GithubAccountsSchema = z.object({
+  provider: z.enum(['github', 'gitea']).default('github'),
   repository: z.string().trim().regex(/^([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)?$/, 'owner/name').default(''),
   cli: z.string().trim().default(''),
+  baseUrl: z.string().trim().default(''),
+  token: z.string().trim().default(''),
 })
 export const FeishuBotSchema = z.object({ cli: z.string().trim().default('') })
 /** Source configuration keys that affect deployment setup and trigger a restart when changed. */
 export const SETUP_FIELDS: Readonly<Record<string, readonly string[]>> = { github: Object.keys(GithubAccountsSchema.shape), feishu: Object.keys(FeishuBotSchema.shape) }
 
 export interface Deployment extends Machine {
+  provider?: ForgeKind
   repository: string
   github: { cli: string; login: string; noreply: string }
+  gitea?: { baseUrl: string; token: string; login: string; noreply: string }
   feishu?: FeishuBot
 }
 export interface FeishuBot { cli: string; appId: string; brand: 'feishu' | 'lark'; botId: string; name: string }
@@ -83,12 +90,48 @@ function parsed<T>(schema: z.ZodType<T>, text: string): T | undefined {
   const result = schema.safeParse(value)
   return result.success ? result.data : undefined
 }
-/** Verify the agent's GitHub CLI identity and push access to the configured repository. */
+async function resolveGiteaDeployment(
+  machine: Machine,
+  remote: string,
+  rawBaseUrl: string,
+  token: string,
+): Promise<Deployment> {
+  if (!rawBaseUrl) throw new SetupError('forgeUrlUnset')
+  if (!token) throw new SetupError('forgeTokenUnset')
+  let baseUrl: string
+  try { baseUrl = normalizeForgeBaseUrl(rawBaseUrl) } catch (error) {
+    throw new SetupError('forgeUrlUnset', { output: reason(error) })
+  }
+  const user = await getGiteaUser(baseUrl, token).catch((error: unknown) => {
+    throw new SetupError('forgeAuthFailed', { output: reason(error) })
+  })
+  const login = user.login || user.username || ''
+  if (!login) throw new SetupError('forgeNoAccount')
+  const repo = await getGiteaRepo(baseUrl, token, remote).catch((error: unknown) => {
+    throw new SetupError('repositoryUnreadable', { account: login, repository: remote, output: reason(error) })
+  })
+  if (!repo?.full_name) throw new SetupError('repositoryUnreported', { repository: remote })
+  if (repo.permissions?.push !== true) throw new SetupError('repositoryReadOnly', { account: login, repository: repo.full_name })
+  const host = new URL(baseUrl).hostname
+  const noreply = user.email || `${user.id}+${login}@users.noreply.${host}`
+  return {
+    ...machine,
+    provider: 'gitea',
+    repository: repo.full_name,
+    github: { cli: '', login, noreply },
+    gitea: { baseUrl, token, login, noreply },
+  }
+}
+
+/** Verify the agent's repository identity and push access using the selected ForgeProvider strategy. */
 export async function resolveDeployment(machine: Machine, github: unknown, probe: Probe, path = process.env.PATH ?? ''): Promise<Deployment> {
   const { stateDir } = machine
   const accounts = GithubAccountsSchema.parse(github ?? {})
   const remote = accounts.repository
   if (!remote) throw new SetupError('repositoryUnset')
+  if (accounts.provider === 'gitea') {
+    return resolveGiteaDeployment(machine, remote, accounts.baseUrl, accounts.token)
+  }
   if (!accounts.cli) throw new SetupError('agentCliUnset')
   let cli: string
   try { cli = executable(accounts.cli, path, workerBin(stateDir)) } catch (error) { throw new SetupError('agentCliMissing', { output: reason(error) }) }
@@ -102,7 +145,7 @@ export async function resolveDeployment(machine: Machine, github: unknown, probe
   if (!access) throw new SetupError('repositoryUnreported', { repository: remote })
   const repository = access.name
   if (access.push !== true) throw new SetupError('repositoryReadOnly', { account: agent.login, repository })
-  return { ...machine, repository, github: { cli, login: agent.login, noreply: `${agent.id}+${agent.login}@users.noreply.github.com` } }
+  return { ...machine, provider: 'github', repository, github: { cli, login: agent.login, noreply: `${agent.id}+${agent.login}@users.noreply.github.com` } }
 }
 
 const AuthStatus = z.object({ appId: z.string().regex(/^cli_[A-Za-z0-9]+$/), brand: z.enum(['feishu', 'lark']).default('feishu'), identities: z.object({ bot: z.object({ status: z.string() }) }) })

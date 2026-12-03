@@ -11,10 +11,11 @@ export const workerPrompt = promptFile('worker')
 export const guides: Readonly<Record<string, string>> = Object.fromEntries(['subscriptions', 'replies', 'dispatch', 'work', 'devlog']
   .map(name => [name, promptFile(name)]))
 /** Bundled Source skills registered by dsh-superagent; a team may override their text. */
-export const sourceSkills: Readonly<Record<'feishu' | 'dingtalk' | 'github', string>> = {
+export const sourceSkills: Readonly<Record<'feishu' | 'dingtalk' | 'github' | 'gitea', string>> = {
   feishu: bundledSkills.feishu.content,
   dingtalk: bundledSkills.dingtalk.content,
   github: bundledSkills.github.content,
+  gitea: bundledSkills.gitea.content,
 }
 export const cliNotes = promptFile('cli')
 /** Default text for the team-editable prompt sections (communication, ticket scope, and PR delivery). */

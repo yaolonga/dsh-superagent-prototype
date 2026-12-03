@@ -3,6 +3,8 @@ import type { Context } from '@deepseek-ai/cordis'
 import { key, type Thread } from '../core/index.ts'
 import { sameName } from '../infra/text.ts'
 import { GithubAccountsSchema } from '../deployment.ts'
+import { FORGE_OPTIONS } from '../forge/provider.ts'
+import { pollGiteaRound } from '../forge/gitea-poll.ts'
 import { CliError, validItems, type Tally } from '../infra/commands.ts'
 import { ciCounts, ciFact, ciFailures, ciSummary, githubThreadContext, pullChecks } from './github-read.ts'
 import { branchCiTrigger, ciTrigger, commentTrigger, CommentSchema, githubAddress, issueTrigger, IssueSchema, pullTrigger, SOURCE }
@@ -37,14 +39,21 @@ function scopeOf(meta: Record<string, unknown>): Scope | undefined {
 }
 export const githubKind: SourceKind<GithubConfig> = {
   kind: SOURCE,
-  title: { zh: 'GitHub', en: 'GitHub' },
-  description: { zh: '智能体的 GitHub 账号；接收仓库里发给它的通知、已订阅 Issue 与 PR 的讨论、CI 状态变化和 PR 合并关闭。', en: 'The agent\'s GitHub accounts; receives notifications to it in the repository, discussion on subscribed Issues and PRs, CI changes, and PR merge or close.' },
+  title: { zh: '代码库', en: 'Repository' },
+  description: { zh: '主代码托管平台（支持 GitHub / Gitea 等单选切换）；接收仓库通知、已订阅 Issue 与 PR 的讨论、CI 状态变化和 PR 合并关闭。', en: 'Primary Git hosting platform (GitHub / Gitea); receives notifications, discussion on subscribed Issues and PRs, CI changes, and PR merge or close.' },
   schema: GithubConfigSchema,
   fields: [
+    { key: 'provider', type: 'select', label: { zh: '托管平台', en: 'Platform' },
+      options: FORGE_OPTIONS.map(opt => ({ value: opt.value, label: opt.label })),
+      hint: { zh: '单选当前仓库的代码托管平台（GitHub 或 Gitea）。切换并保存后重启 dsh-superagent。', en: 'Choose the Git hosting platform (GitHub or Gitea). Saving restarts dsh-superagent.' } },
     { key: 'repository', type: 'text', pattern: '[A-Za-z0-9_.\\-]+/[A-Za-z0-9_.\\-]+', label: { zh: '监听的仓库', en: 'Repository' },
       hint: { zh: '写作 owner/name。这个来源接收这个仓库的通知和讨论；保存时检查智能体账号能否推送到它，然后重启 dsh-superagent。', en: 'Written owner/name. This Source receives the repository\'s notifications and discussion; saving checks that the agent account can push to it, then restarts dsh-superagent.' } },
-    { key: 'cli', type: 'text', label: { zh: '智能体的 GitHub CLI', en: 'Agent GitHub CLI' },
-      hint: { zh: '命令名或绝对路径，通常是用 GH_CONFIG_DIR 登录智能体账号的 gh 包装脚本。智能体以它登录的账号行事，执行器以 gh 调用它。保存时检查它登录的账号能否推送到仓库，然后重启 dsh-superagent。', en: 'A command name or absolute path, usually a gh wrapper signed in to the agent account through GH_CONFIG_DIR. The agent acts as the account it is signed in to, and the Executor calls it as gh. Saving checks that this account can push to the repository, then restarts dsh-superagent.' } },
+    { key: 'cli', type: 'text', label: { zh: 'GitHub CLI（仅 GitHub 需要）', en: 'GitHub CLI (GitHub only)' },
+      hint: { zh: '托管平台选 GitHub 时填写：命令名或绝对路径（通常是用 GH_CONFIG_DIR 登录的 gh 包装脚本）。选择 Gitea 时留空即可。', en: 'Required when Platform is GitHub: command name or absolute path to gh. Leave blank for Gitea.' } },
+    { key: 'baseUrl', type: 'text', label: { zh: '平台地址（仅 Gitea 需要）', en: 'Host URL (Gitea only)' },
+      hint: { zh: '托管平台选 Gitea 时填写，例如 https://git.example.com。', en: 'Required when Platform is Gitea, e.g. https://git.example.com.' } },
+    { key: 'token', type: 'text', label: { zh: '访问令牌（仅 Gitea 需要）', en: 'Access Token (Gitea only)' },
+      hint: { zh: '托管平台选 Gitea 时填写具备仓库读写权限的 Personal Access Token。', en: 'Personal Access Token with repository read/write access for Gitea.' } },
     { key: 'pollSeconds', type: 'number', advanced: true, min: 60, max: 3600, label: { zh: '轮询间隔 / 秒', en: 'Polling interval / seconds' }, hint: { zh: 'GitHub 要求更长间隔时以 GitHub 为准。', en: 'A longer interval requested by GitHub wins.' } },
     { key: 'failuresBeforeError', type: 'number', advanced: true, min: 1, max: 20, label: { zh: '连续失败几次后报告异常', en: 'Failed polls before reporting an error' }, hint: { zh: '单次网络中断会在下一次轮询时自动重试，不必报告。', en: 'A single network interruption is retried on the next poll and need not be reported.' } },
     { key: 'observeIssues', type: 'switch', label: { zh: '接收仓库里的新 Issue', en: 'Receive new Issues in the repository' },
@@ -278,6 +287,9 @@ async function pollBranchCi(ctx: SourceContext, round: Round): Promise<void> {
  * @returns the polling interval requested by GitHub, in seconds.
  */
 export async function pollRound(ctx: SourceContext, signal?: AbortSignal): Promise<number> {
+  if (ctx.deployment.provider === 'gitea' && ctx.deployment.gitea) {
+    return pollGiteaRound(ctx, signal)
+  }
   const round = newRound(signal)
   const notified = await pollNotifications(ctx, round).then(value => ({ value }), (error: unknown) => ({ error }))
   await pollRepository(ctx, round)

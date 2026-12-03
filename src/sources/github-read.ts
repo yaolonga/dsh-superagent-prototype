@@ -2,6 +2,7 @@
 import { z } from 'zod'
 import type { ThreadFact } from '../core/index.ts'
 import { validItems, type Commands, type Tally } from '../infra/commands.ts'
+import { getGiteaIssue, getGiteaPull, listGiteaCommitStatuses, listGiteaIssueComments } from '../forge/gitea-client.ts'
 import { CommentSchema, IssueSchema, isHumanLogin, reviewPlace, type GithubComment } from './github-trigger.ts'
 import type { ContextMessage, ThreadContext } from './kind.ts'
 
@@ -58,6 +59,17 @@ export async function readRepositoryPath(commands: Commands, path: string, kind:
 
 /** Reads check runs and commit statuses for a commit without emitting a trigger. */
 export async function pullChecks(commands: Commands, head: string, tally?: Tally): Promise<CiSnapshot> {
+  if (commands.deployment.provider === 'gitea' && commands.deployment.gitea) {
+    const { baseUrl, token } = commands.deployment.gitea
+    const raw = await listGiteaCommitStatuses(baseUrl, token, commands.deployment.repository, head)
+    const latest = new Map<string, string>()
+    for (const s of raw) if (s.context && !latest.has(s.context)) latest.set(s.context, s.status)
+    return {
+      head,
+      checks: [],
+      statuses: [...latest].map(([context, state]) => ({ context, state })).sort((a, b) => a.context.localeCompare(b.context)),
+    }
+  }
   const page = z.looseObject({ check_runs: z.array(z.unknown()) })
   const pages = await commands.api(z.array(page), `commits/${head}/check-runs?per_page=100`, '--paginate', '--slurp')
   const runs = validItems(CheckSchema, pages.flatMap(page => page.check_runs), tally)
@@ -112,6 +124,55 @@ export async function readGithub(commands: Commands, resource: string): Promise<
     throw new Error('Reviews, review threads and checks require a pull request')
   }
   const path = `${kind}/${number}`
+  if (commands.deployment.provider === 'gitea' && commands.deployment.gitea) {
+    const { baseUrl, token } = commands.deployment.gitea
+    const repo = commands.deployment.repository
+    const num = Number(number)
+    if (section === 'checks') {
+      const pr = await getGiteaPull(baseUrl, token, repo, num)
+      return pullChecks(commands, pr.head?.sha ?? '')
+    }
+    if (!section) {
+      if (kind === 'pulls') {
+        const pr = await getGiteaPull(baseUrl, token, repo, num)
+        return {
+          number: pr.number,
+          title: pr.title,
+          state: pr.state,
+          ...(pr.merged ? { merged: true } : {}),
+          ...(pr.head?.ref ? { head: pr.head.ref } : {}),
+          ...(pr.base?.ref ? { base: pr.base.ref } : {}),
+          id: String(pr.number),
+          from: pr.user?.login ?? pr.user?.username ?? '',
+          at: pr.created_at,
+          text: pr.body ?? '',
+        }
+      }
+      const issue = await getGiteaIssue(baseUrl, token, repo, num)
+      return {
+        number: issue.number,
+        title: issue.title,
+        state: issue.state,
+        id: String(issue.number),
+        from: issue.user?.login ?? issue.user?.username ?? '',
+        at: issue.created_at,
+        text: issue.body ?? '',
+      }
+    }
+    if (section === 'comments') {
+      const comments = await listGiteaIssueComments(baseUrl, token, repo, num)
+      return {
+        messages: comments.map(c => ({
+          id: String(c.id),
+          from: c.user?.login ?? c.user?.username ?? '',
+          at: c.created_at,
+          text: c.body ?? '',
+          ...(c.html_url ? { url: c.html_url } : {}),
+        })),
+      }
+    }
+    return { messages: [] }
+  }
   if (section === 'checks') {
     if (match[4]) throw new Error('Checks do not take a page number')
     const pr = await commands.api(z.looseObject({ head: z.looseObject({ sha: z.string() }) }), path)
@@ -141,6 +202,30 @@ export async function readGithub(commands: Commands, resource: string): Promise<
 }
 /** Reads one page of an Issue or PR conversation (with the Issue/PR description first on page 1), using comment URLs as message IDs. */
 async function conversationPage(commands: Commands, number: number, page: number) {
+  if (commands.deployment.provider === 'gitea' && commands.deployment.gitea) {
+    const { baseUrl, token } = commands.deployment.gitea
+    const repo = commands.deployment.repository
+    const messages: ContextMessage[] = []
+    if (page === 1) {
+      const issue = await getGiteaIssue(baseUrl, token, repo, number)
+      messages.push({
+        id: issue.html_url ?? String(issue.number),
+        from: issue.user?.login ?? issue.user?.username ?? '',
+        at: issue.created_at,
+        text: `${issue.title}\n\n${issue.body ?? ''}`,
+        ...(issue.html_url ? { url: issue.html_url } : {}),
+      })
+      const comments = await listGiteaIssueComments(baseUrl, token, repo, number)
+      messages.push(...comments.map(c => ({
+        id: c.html_url ?? String(c.id),
+        from: c.user?.login ?? c.user?.username ?? '',
+        at: c.created_at,
+        text: c.body ?? '',
+        ...(c.html_url ? { url: c.html_url } : {}),
+      })))
+    }
+    return { messages, next_resource: null }
+  }
   const messages: ContextMessage[] = []
   if (page === 1) {
     const issue = await commands.api(IssueSchema, `issues/${number}`)

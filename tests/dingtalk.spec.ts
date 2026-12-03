@@ -277,7 +277,7 @@ describe('DingTalk source', () => {
       otherChats: 'none',
     })
 
-    // Out-of-scope group message must NOT populate chat labels or local history.
+    // Out-of-scope unmentioned group message must NOT populate chat labels or local history.
     await processDingTalkMessage(fakeCtx, config, {
       msgId: 'm_ignored',
       conversationId: 'cidSecret',
@@ -290,6 +290,18 @@ describe('DingTalk source', () => {
     expect(kv.get(KV.sources.labels('dingtalk'))).toBeUndefined()
     expect(described).toEqual([])
 
+    // Out-of-scope group message that explicitly @mentions the bot caches its chat title for UI selection, without recording message history.
+    await processDingTalkMessage(fakeCtx, config, {
+      msgId: 'm_discovered',
+      conversationId: 'cidNew',
+      conversationType: '2',
+      conversationTitle: 'New Discovery Group',
+      senderStaffId: 'u1',
+      isInAtList: true,
+      text: { content: '@bot hello' },
+    })
+    expect(kv.get(KV.sources.labels('dingtalk'))).toEqual({ cidNew: 'New Discovery Group' })
+
     // In-scope group message DOES populate labels and thread description.
     await processDingTalkMessage(fakeCtx, config, {
       msgId: 'm_ok',
@@ -300,7 +312,7 @@ describe('DingTalk source', () => {
       isInAtList: true,
       text: { content: '@bot hi' },
     })
-    expect(kv.get(KV.sources.labels('dingtalk'))).toEqual({ cidAllowed: 'Allowed Group' })
+    expect(kv.get(KV.sources.labels('dingtalk'))).toEqual({ cidNew: 'New Discovery Group', cidAllowed: 'Allowed Group' })
     expect(described).toHaveLength(1)
 
     // Outbound deduplication: second call with the same message.id does not hit fetch again.

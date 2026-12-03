@@ -35,8 +35,11 @@ export async function processDingTalkMessage(
   const trigger = dingtalkTrigger(msg)
   if (!trigger) return
   const scope = dingtalkKind.scope!(trigger, config)
-  if (scope.listened) {
+  // Cache group display title when the chat is listened or explicitly @mentioned so newly discovered chats show names instead of raw IDs.
+  if (scope.listened || msg.isInAtList) {
     cacheChatLabel(ctx, msg)
+  }
+  if (scope.listened) {
     recordDingTalkTrigger(trigger, ctx.state)
   }
   await ctx.receive(trigger)

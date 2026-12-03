@@ -2,6 +2,8 @@
  * DingTalk Stream WebSocket client and OpenAPI / SessionWebhook outbound message sender.
  * Uses Node.js built-in `fetch` and `WebSocket` so no external SDK dependency is required.
  */
+import { readFile } from 'node:fs/promises'
+import { basename, extname } from 'node:path'
 import type { OutboundMessage } from '../core/index.ts'
 import { checkedImText } from '../infra/text.ts'
 
@@ -149,8 +151,95 @@ export async function downloadDingTalkFile(
   return { data, ...(contentType ? { contentType } : {}) }
 }
 
+const LOCAL_IMAGE_RE = /!\[([^\]]*)\]\(([^)\s]+)\)/g
+const IMAGE_MIME_BY_EXT: Record<string, string> = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+}
+
+/** Extracts local Markdown image references (`![alt](/path/to/img.png)`) and returns cleaned display text. */
+export function extractLocalMarkdownImages(text: string): { cleanedText: string; images: { alt: string; path: string }[] } {
+  const images: { alt: string; path: string }[] = []
+  const cleanedText = text.replace(LOCAL_IMAGE_RE, (full, alt: string, rawPath: string) => {
+    const cleanPath = rawPath.replace(/^file:\/\//i, '')
+    if (/^https?:\/\//i.test(cleanPath)) return full
+    const mime = IMAGE_MIME_BY_EXT[extname(cleanPath).toLowerCase()]
+    if (!mime) return full
+    if (images.length < 5) images.push({ alt: alt.trim(), path: cleanPath })
+    return alt.trim() ? `[${alt.trim()}]` : ''
+  }).replace(/\n{3,}/g, '\n\n').trim()
+  return { cleanedText, images }
+}
+
+/** Uploads a local image file to DingTalk temporary media storage and returns its `media_id`. */
+export async function uploadDingTalkMedia(
+  token: string,
+  filePath: string,
+  fetchImpl: FetchLike = fetch,
+): Promise<string> {
+  const data = await readFile(filePath)
+  const mime = IMAGE_MIME_BY_EXT[extname(filePath).toLowerCase()] ?? 'image/png'
+  const form = new FormData()
+  form.append('media', new Blob([data], { type: mime }), basename(filePath))
+  const res = await fetchImpl(
+    `https://oapi.dingtalk.com/media/upload?access_token=${encodeURIComponent(token)}&type=image`,
+    { method: 'POST', body: form },
+  )
+  if (!res.ok) throw new Error(`DingTalk media upload HTTP ${res.status}: ${await res.text()}`)
+  const body = await res.json() as { errcode?: number; errmsg?: string; media_id?: string }
+  if (body.errcode && body.errcode !== 0) {
+    throw new Error(`DingTalk media upload error ${body.errcode}: ${body.errmsg ?? ''}`)
+  }
+  if (!body.media_id) throw new Error('DingTalk media upload response missing media_id')
+  return body.media_id
+}
+
+async function postRobotMessage(
+  token: string,
+  config: { clientId: string },
+  address: Record<string, string>,
+  msgKey: string,
+  msgParam: Record<string, unknown>,
+  messageId: string,
+  fetchImpl: FetchLike,
+): Promise<'sent' | 'gone'> {
+  const { conversationId, conversationType, senderId } = address
+  const isDm = conversationType === '1'
+  const url = isDm
+    ? 'https://api.dingtalk.com/v1.0/robot/oToMessages/batchSend'
+    : 'https://api.dingtalk.com/v1.0/robot/groupMessages/send'
+  const payload = isDm
+    ? { robotCode: config.clientId, userIds: [senderId], msgKey, msgParam: JSON.stringify(msgParam) }
+    : { robotCode: config.clientId, openConversationId: conversationId, msgKey, msgParam: JSON.stringify(msgParam) }
+  let res: Response
+  try {
+    res = await fetchImpl(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-acs-dingtalk-access-token': token },
+      body: JSON.stringify(payload),
+    })
+  } catch (error) {
+    // Transport failure after dispatching the HTTP POST: DingTalk has no server-side idempotency key,
+    // so treat ambiguous delivery as sent rather than risking duplicate messages on Outbox retry.
+    if (error instanceof Error && (error.name === 'AbortError' || error.name === 'TimeoutError')) {
+      rememberSent(messageId)
+      return 'sent'
+    }
+    throw error
+  }
+  if (res.ok) return 'sent'
+  if (res.status === 404 || res.status === 410) return 'gone'
+  const detail = await res.text()
+  if (/conversation.*not.*exist|invalid.*conversation/i.test(detail)) return 'gone'
+  throw new Error(`DingTalk send HTTP ${res.status}: ${detail}`)
+}
+
 /**
- * Sends a markdown reply to a DingTalk group chat or 1:1 DM via OpenAPI (with SessionWebhook fallback).
+ * Sends a markdown reply (and uploads any local Markdown image attachments as `sampleImageMsg`)
+ * to a DingTalk group chat or 1:1 DM via OpenAPI (with SessionWebhook fallback).
  * DingTalk's robot send APIs do not support a client idempotency key; we deduplicate confirmed/ambiguous
  * sends locally by `message.id` so Outbox retries do not double-post when a response times out.
  */
@@ -160,43 +249,43 @@ export async function sendDingTalkMessage(
   fetchImpl: FetchLike = fetch,
 ): Promise<'sent' | 'gone'> {
   if (sentMessageIds.has(message.id)) return 'sent'
-  const { conversationId, conversationType, senderId, sessionWebhook } = message.channel.address
-  const text = checkedImText(message.text)
+  const { conversationId, sessionWebhook } = message.channel.address
+  const rawText = checkedImText(message.text)
+  const { cleanedText, images } = extractLocalMarkdownImages(rawText)
+  const text = cleanedText || rawText
   const title = text.split('\n')[0]?.slice(0, 40) || 'Superagent'
 
   if (config.clientId && config.clientSecret && conversationId) {
     const token = await getDingTalkToken(config.clientId, config.clientSecret, fetchImpl)
-    const isDm = conversationType === '1'
-    const url = isDm
-      ? 'https://api.dingtalk.com/v1.0/robot/oToMessages/batchSend'
-      : 'https://api.dingtalk.com/v1.0/robot/groupMessages/send'
-    const payload = isDm
-      ? { robotCode: config.clientId, userIds: [senderId], msgKey: 'sampleMarkdown', msgParam: JSON.stringify({ title, text }) }
-      : { robotCode: config.clientId, openConversationId: conversationId, msgKey: 'sampleMarkdown', msgParam: JSON.stringify({ title, text }) }
-    let res: Response
-    try {
-      res = await fetchImpl(url, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', 'x-acs-dingtalk-access-token': token },
-        body: JSON.stringify(payload),
-      })
-    } catch (error) {
-      // Transport failure after dispatching the HTTP POST: DingTalk has no server-side idempotency key,
-      // so treat ambiguous delivery as sent rather than risking duplicate messages on Outbox retry.
-      if (error instanceof Error && (error.name === 'AbortError' || error.name === 'TimeoutError')) {
-        rememberSent(message.id)
-        return 'sent'
+    const status = await postRobotMessage(
+      token,
+      config,
+      message.channel.address,
+      'sampleMarkdown',
+      { title, text },
+      message.id,
+      fetchImpl,
+    )
+    if (status === 'gone') return 'gone'
+    rememberSent(message.id)
+
+    for (const img of images) {
+      try {
+        const mediaId = await uploadDingTalkMedia(token, img.path, fetchImpl)
+        await postRobotMessage(
+          token,
+          config,
+          message.channel.address,
+          'sampleImageMsg',
+          { photoURL: mediaId },
+          `${message.id}:img`,
+          fetchImpl,
+        )
+      } catch {
+        // Best-effort image attachment upload; never fail the already-delivered text reply.
       }
-      throw error
     }
-    if (res.ok) {
-      rememberSent(message.id)
-      return 'sent'
-    }
-    if (res.status === 404 || res.status === 410) return 'gone'
-    const detail = await res.text()
-    if (/conversation.*not.*exist|invalid.*conversation/i.test(detail)) return 'gone'
-    throw new Error(`DingTalk send HTTP ${res.status}: ${detail}`)
+    return 'sent'
   }
 
   if (sessionWebhook) {

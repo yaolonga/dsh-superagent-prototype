@@ -1,7 +1,11 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { beforeEach, describe, expect, it } from 'vitest'
 import {
   clearDingTalkTokenCache,
   downloadDingTalkFile,
+  extractLocalMarkdownImages,
   openDingTalkStream,
   sendDingTalkMessage,
   streamAck,
@@ -335,5 +339,47 @@ describe('DingTalk source', () => {
     expect(await sendDingTalkMessage(outbound, { clientId: 'app1', clientSecret: 'sec1' }, dedupeFetch)).toBe('sent')
     expect(await sendDingTalkMessage(outbound, { clientId: 'app1', clientSecret: 'sec1' }, dedupeFetch)).toBe('sent')
     expect(sendCount).toBe(1)
+  })
+
+  it('extracts local Markdown images, uploads via media/upload, and sends sampleImageMsg', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'dt-img-'))
+    try {
+      const imgPath = join(dir, 'shot.png')
+      await writeFile(imgPath, Buffer.from([0x89, 0x50, 0x4e, 0x47]))
+
+      const extracted = extractLocalMarkdownImages(`Done!\n\n![首页截图](${imgPath})`)
+      expect(extracted.cleanedText).toBe('Done!\n\n[首页截图]')
+      expect(extracted.images).toEqual([{ alt: '首页截图', path: imgPath }])
+
+      const sentMsgs: { msgKey?: string; msgParam?: string }[] = []
+      let uploaded = false
+      const imgFetch: typeof fetch = async (input, init) => {
+        const url = String(input)
+        if (url.endsWith('/oauth2/accessToken')) return new Response(JSON.stringify({ accessToken: 'tok1', expireIn: 7200 }), { status: 200 })
+        if (url.includes('/media/upload')) {
+          uploaded = true
+          return new Response(JSON.stringify({ errcode: 0, media_id: '@media_123' }), { status: 200 })
+        }
+        if (url.endsWith('/groupMessages/send')) {
+          sentMsgs.push(JSON.parse(String(init?.body)))
+          return new Response('{}', { status: 200 })
+        }
+        return new Response('err', { status: 500 })
+      }
+
+      const status = await sendDingTalkMessage({
+        id: 'out_img_1',
+        kind: 'reply',
+        text: `Summary ready.\n![首页截图](${imgPath})`,
+        channel: { source: 'dingtalk', thread: 'dingtalk:cid1:m1', address: { conversationId: 'cid1', conversationType: '2', senderId: 'u1' } },
+      }, { clientId: 'app1', clientSecret: 'sec1' }, imgFetch)
+
+      expect(status).toBe('sent')
+      expect(uploaded).toBe(true)
+      expect(sentMsgs.map(m => m.msgKey)).toEqual(['sampleMarkdown', 'sampleImageMsg'])
+      expect(JSON.parse(sentMsgs[1]!.msgParam!)).toEqual({ photoURL: '@media_123' })
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 })

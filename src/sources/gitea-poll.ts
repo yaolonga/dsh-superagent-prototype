@@ -17,7 +17,7 @@ import {
   pullTrigger,
   SOURCE,
 } from './github-trigger.ts'
-import type { GithubConfig } from './github.ts'
+import type { RepositoryConfig } from './repository.ts'
 import type { SourceContext } from './host.ts'
 import { cursorAt, POLL_HORIZON_MS } from './poll.ts'
 
@@ -51,7 +51,7 @@ async function pollGiteaPullCi(
 
 /** Executes one Gitea polling round and returns the next poll interval in seconds. */
 export async function pollGiteaRound(ctx: SourceContext, signal?: AbortSignal): Promise<number> {
-  const config = ctx.config<GithubConfig>(SOURCE)
+  const config = ctx.config<RepositoryConfig>(SOURCE)
   const gitea = ctx.deployment.gitea
   if (!config || !gitea) return 60
 

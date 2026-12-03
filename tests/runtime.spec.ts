@@ -978,7 +978,7 @@ it('writes worker shims and the agent environment from the configuration only, a
   const next = await restart({}, { feishu: null })
   await next.ready
   expect(readdirSync(bin).sort()).toEqual(['gh', 'lark-cli', 'personal-gh'])
-  expect(readFileSync(join(bin, 'personal-gh'), 'utf8')).toContain('personal-gh is blocked in this installation; use gh, which acts as agent-bot.')
+  expect(readFileSync(join(bin, 'personal-gh'), 'utf8')).toContain('personal-gh is blocked in this installation; it acts as agent-bot.')
   expect(readFileSync(join(bin, 'lark-cli'), 'utf8')).toContain('lark-cli is unavailable: this installation has no Feishu bot.')
   expect(readFileSync(join(bin, 'gh'), 'utf8')).toContain(`exec '${AGENT()}'`)
   expect(readFileSync(workerGitConfig(directory), 'utf8')).toContain(`[credential "https://github.com"]\n\thelper = "${credentialHelper(AGENT())}"`)
@@ -1072,7 +1072,7 @@ it('leaves auto-merge to the delivery requirements, with the agent\'s own gh and
   expect(delivery).toContain('it changes fewer than 200 lines (additions plus deletions);')
   // Auto-merge is never enabled as the agent account; only a merge CLI the section names enables it.
   expect(delivery).toContain('Never enable auto-merge as the agent account')
-  expect(delivery).toContain('<merge CLI> pr merge <number> --auto --merge --match-head-commit <sha>')
+  expect(delivery).toContain("enable it only with the repository provider's merge CLI this section names, using that CLI's documented command and the exact reviewed head revision.")
   expect(runtime.prompts.preview(runtime.prompts.current().config).worker).not.toContain('gh-merge')
 })
 
@@ -1133,8 +1133,8 @@ it('runs a GitHub-only deployment: the GitHub part of the Policy decides alone, 
 
 it('credits each human reviewer once in the default delivery requirements on every commit of the PR, never with an empty commit', async () => {
   const delivery = runtime.prompts.current().config.delivery
-  expect(delivery).toContain('Co-authored-by: <name or login> <id+login@users.noreply.github.com>')
-  expect(delivery).toContain('on every commit of the PR branch')
+  expect(delivery).toContain('Co-authored-by')
+  expect(delivery).toContain('on every commit of its branch:')
   expect(delivery).toContain('git filter-branch -f --msg-filter')
   expect(delivery).toContain('Never push an empty commit to credit a reviewer.')
   expect(delivery).toContain('Do not credit bots')

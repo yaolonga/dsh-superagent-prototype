@@ -321,6 +321,10 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/app/store.ts` | The Store, and `Receipt`, a message of the outbox |
 | `src/app/store-read.ts` | `storeReads`: the Store's read queries for the views, the tools and the Sources' polls, which never write |
 | `src/app/migration.ts` | The schema 11 migration: one step from schema 10 that writes every stored record in its current shape |
+| `src/app/migration-12.ts` | The schema 12 migration: upgrades repository provider defaults and namespaces legacy Gitea Thread identities |
+| `src/app/devlog.ts` | Persistent structured development log store for diagnostic events and passes |
+| `src/app/guard.ts` | Runtime safety guards and invariants across passes and deliveries |
+| `src/app/watchdog.ts` | Worker stall and timeout watchdog monitoring |
 | `src/app/effects.ts` | Effects |
 | `src/app/versions.ts` | `Versions`: a record kept as numbered snapshots with a pointer to the current one, for the settings and the prompts |
 | `src/app/cache.ts` | `TextCache`: texts kept in memory within a size, the least recently used dropped first |
@@ -342,6 +346,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/app/tools/tool.ts` | The `Tool` type, `readTool`, the `orchestrator_read` of both roles, and `AcknowledgementSchema` |
 | `src/app/tools/main.ts` | The main Session's tools |
 | `src/app/tools/executor.ts` | An Executor Session's tools |
+| `src/app/tools/devlog.ts` | Tools for reading and appending structured devlog entries |
 | `src/app/http.ts` | The `/orchestrator/api` routes: the same-origin check, request limits and one status per kind of failure |
 | `src/app/api.ts` | `Api`, every route with its parameters, query, body and response, and the filters of the lists; it imports only types, so the panel bundles it |
 | `src/app/views/text.ts` | The two forms of a view's text: `preview`, plain text on one line, and `markdown` without HTML; `plain` and `readable` |
@@ -353,6 +358,8 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/app/views/overview.ts` | The overview: Tickets that need a person, problems, the last day's flow and the Executor's load |
 | `src/executor/dsh.ts` | The DshExecutor, `WorkerSlots`, `ticketExecution`, `inputMessage` and `mandateInstructions` |
 | `src/executor/background.ts` | A worker's background work in DeepSeek Harness, the shell jobs its Session owns (`ctx.jobs`) and its subagents (`ctx.subagents`): `runningJobs`, `untilQuiet`, `killJobs`, `collectJobs`, `stopSubagents`, `stopBackground`, `until`, and `cancelled`, the workers whose turn a stop of their subagents cancelled |
+| `src/executor/cleanup.ts` | Worktree directory locking and stale worktree cleanup |
+| `src/executor/repository-origin.ts` | Verifies that repository tickets only execute under the deployment matching their origin Trigger |
 | `src/infra/commands.ts` | `Commands`, the CLI transport: `run`; `api` and `pages`, limited to the configured repository and validated; `lark` as the bot; `git`. `CliError` carries the code a command's output reports, such as a GitHub HTTP status, and a command that prints nothing fails with how it ended, never with its arguments; `validItems` skips and counts the malformed items of a list |
 | `src/infra/environment.ts` | The agent's process environment: command shims, the git configuration and credential helper, `runAsWorker`, and the checks of the environment and of a Ticket's directory |
 | `src/infra/paths.ts` | The package's root, where packaged files are |
@@ -362,24 +369,41 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/sources/registry.ts` | `SourceRegistry` |
 | `src/sources/host.ts` | `SourceHost`, `SourceContext`, `Health`, `health` and the fixed health texts |
 | `src/sources/poll.ts` | What GitHub and Feishu polling share: `POLL_HORIZON_MS`, `polled`, `cursorAt`, and `pollThreads`, which keeps a failure on its Thread as `pollError` |
-| `src/sources/github.ts` | The GitHub kind and plugin entry, exported as `./github-watch`: a poll round of notifications, the pull requests of open Tickets with their CI, and subscribed Threads |
-| `src/sources/github-trigger.ts` | GitHub comments, reviews, Issue bodies and CI changes as Triggers, and GitHub addresses |
-| `src/sources/github-pull.ts` | The pull request rules: which pull requests a Ticket follows (`claimPull`, `observePull`), the closes it reports to the Engine, and `pullEndNotices`, the chat notice of a Ticket that ended merged or closed |
-| `src/sources/github-channel.ts` | The GitHub Channel: comments and review thread replies, `sent` or `gone` |
-| `src/sources/github-read.ts` | CI snapshots, repository reads, the `github/` resources, and `githubThreadContext`: an Issue's or pull request's conversation by page |
-| `src/sources/feishu.ts` | The Feishu kind and plugin entry, exported as `./feishu-watch` |
-| `src/sources/feishu-trigger.ts` | Feishu messages as Triggers, by one rule for live events, history pages and topic pages |
-| `src/sources/feishu-loops.ts` | The Feishu loops: the event consumer, history recovery, chat names and polling of subscribed topics |
-| `src/sources/feishu-channel.ts` | The Feishu Channel: topic replies, `sent` or `gone` |
-| `src/sources/feishu-read.ts` | The `feishu/` reads of a Trigger's message, its root, parent and topic, and `feishuThreadContext`, which gives them to assessments with their images |
+| `src/sources/repo/index.ts` | Unified repository Source kind (`github`) and plugin entry, exported as `./github-watch`, dispatching GitHub and Gitea strategies |
+| `src/sources/repo/provider.ts` | Forge provider strategy schema (`github` / `gitea`) and base URL normalization |
+| `src/sources/repo/identity.ts` | Canonical repository origin (`provider`, `baseUrl`, `repository`) extraction and comparison |
+| `src/sources/repo/common.ts` | Shared repository helpers for CI check snapshots, thread naming, and idempotent reply markers |
+| `src/sources/repo/github/index.ts` | GitHub polling round: notifications, pull requests of open Tickets with CI, and subscribed Threads |
+| `src/sources/repo/github/trigger.ts` | Repository comments, reviews, Issue bodies, CI changes as Triggers, and namespaced Thread/channel addresses |
+| `src/sources/repo/github/pull.ts` | The pull request rules (`claimPull`, `observePull`), closes reported to the Engine, and `pullEndNotices` |
+| `src/sources/repo/github/channel.ts` | The GitHub Channel: comments and review thread replies, `sent` or `gone` |
+| `src/sources/repo/github/read.ts` | CI snapshots, repository reads, `github/` resources, and `githubThreadContext` |
+| `src/sources/repo/gitea/index.ts` | Gitea polling round: paginated notifications, observed issue/PR/comment/CI streams, and subscribed Threads |
+| `src/sources/repo/gitea/client.ts` | Gitea REST API client with timeout and AbortSignal support |
+| `src/sources/repo/gitea/pull.ts` | Gitea PR normalization into the shared `Pull` model |
+| `src/sources/repo/gitea/channel.ts` | The Gitea Channel: idempotent issue/PR comment replies with origin validation |
+| `src/sources/repo/gitea/read.ts` | Gitea contents, issue/PR reads, CI status snapshots, and thread context pagination |
+| `src/sources/feishu/index.ts` | The Feishu kind and plugin entry, exported as `./feishu-watch` |
+| `src/sources/feishu/trigger.ts` | Feishu messages as Triggers, by one rule for live events, history pages and topic pages |
+| `src/sources/feishu/loops.ts` | The Feishu loops: the event consumer, history recovery, chat names and polling of subscribed topics |
+| `src/sources/feishu/channel.ts` | The Feishu Channel: topic replies, `sent` or `gone` |
+| `src/sources/feishu/read.ts` | The `feishu/` reads of a Trigger's message, its root, parent and topic, and `feishuThreadContext`, which gives them to assessments with their images |
+| `src/sources/feishu/image.ts` | Reads a Feishu message's image as an attachment for the assessing Session |
+| `src/sources/dingtalk/index.ts` | The DingTalk kind and plugin entry, exported as `./dingtalk-watch` |
+| `src/sources/dingtalk/client.ts` | DingTalk Stream/OpenAPI transport client |
+| `src/sources/dingtalk/trigger.ts` | DingTalk messages as Triggers |
+| `src/sources/dingtalk/loops.ts` | DingTalk event stream consumer and background loops |
+| `src/sources/dingtalk/channel.ts` | The DingTalk Channel replies |
+| `src/sources/dingtalk/read.ts` | DingTalk thread and message reads |
+| `src/sources/dingtalk/image.ts` | DingTalk message image reads |
 | `src/sources/admission-context.ts` | The bounded window an assessment starts from: the first pages of a Trigger's Thread, read through its kind, and the messages around the Trigger |
-| `src/sources/feishu-image.ts` | Reads a Feishu message's image as an attachment for the assessing Session |
 | `src/client/index.tsx` | The client plugin entry: the sidebar entry, the main panel and the page in DeepSeek Harness's Plugin Manager |
 | `src/client/app.tsx` | The panel: header, search, glossary, tabs and the page of the current route |
 | `src/client/provider.tsx` | What every page reads from its host: copy, calls, navigation, notices, the state poll, and `restart`, which reads the state quickly while dsh-superagent restarts |
 | `src/client/api.ts` | Calls and polls of the management API, typed by `src/app/api.ts`, and the Decision filters of the Eval status |
 | `src/client/route.ts` | The tabs, the settings groups, the typed routes that `parseRoute` reads, and the route memory with the settings group opened last |
 | `src/client/overview.tsx` | The overview |
+| `src/client/lab.tsx` | Test feature lab tab for experimental checks |
 | `src/client/source.tsx`, `trigger.tsx`, `eval.tsx`, `execution.tsx` | One file per stage: its status, and its settings where it has some |
 | `src/client/thread.tsx`, `ticket.tsx` | The record pages: a Thread with its timeline, and a Ticket with its authorization, Inputs and Assignments |
 | `src/client/settings.tsx` | The Settings tab: the group navigation and the group on screen |
@@ -444,6 +468,8 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `tests/locales.spec.ts`, `tests/styles.spec.ts` | The copy in both languages, the stylesheet |
 | `tests/class-docs.spec.ts` | Every class in `src` has a JSDoc block before it |
 | `tests/docs.spec.ts` | Numbered documents link only to earlier ones, every local link resolves, no document has merge conflict markers, and this document's tables list every module and every test |
+| `tests/devlog.spec.ts`, `tests/guard.spec.ts`, `tests/reliability.spec.ts`, `tests/review-gate.spec.ts`, `tests/watchdog.spec.ts`, `tests/worktree-cleanup.spec.ts` | Devlog persistence, runtime guards, reliability checks, review gate, watchdog and worktree cleanup |
+| `tests/dingtalk.spec.ts`, `tests/gitea.spec.ts`, `tests/gitea-cancel.spec.ts`, `tests/repository-origin.spec.ts`, `tests/sessions-skills.spec.ts` | DingTalk Source, Gitea strategy & cancellation, repository origin isolation, and dynamic Source skill registration |
 
 `tests/fixtures/` holds what several tests share: `host.ts`, a simulated DeepSeek Harness host; `panel-server.ts` and `panel.tsx`, the fake management API and the panel around a page; `deployment.ts`, a resolved deployment; `git.ts`, the environment of every git the tests start, which names no repository; and `async.ts`.
 

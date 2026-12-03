@@ -4,7 +4,7 @@ import { UserError, key, latestReport, reached, runningAssignment, threadKey, ty
 import { batchOf, inputMessage, triggerMessage, workerSessionId } from '../executor/dsh.ts'
 import { readGithub } from '../sources/repo/github/read.ts'
 import { feishuReferences, feishuRead } from '../sources/feishu/read.ts'
-import { feishuRef } from '../sources/feishu.ts'
+import { feishuRef } from '../sources/feishu/index.ts'
 import { feishuTriggerId } from '../sources/feishu/trigger.ts'
 import { dingtalkReferences, dingtalkRead } from '../sources/dingtalk/read.ts'
 import { dingtalkRef, dingtalkTriggerId } from '../sources/dingtalk/trigger.ts'

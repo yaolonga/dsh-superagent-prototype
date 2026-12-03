@@ -3,7 +3,7 @@ import type { Ticket, Trigger } from '../src/core/index.ts'
 import { WorktreeCleaner, withWorkspaceLock } from '../src/executor/cleanup.ts'
 import { SettingsSchema, settingsPolicy } from '../src/policy.ts'
 import { SourceRegistry } from '../src/sources/registry.ts'
-import { dingtalkKind } from '../src/sources/dingtalk.ts'
+import { dingtalkKind } from '../src/sources/dingtalk/index.ts'
 import { key } from '../src/core/index.ts'
 
 describe('Reliability guards', () => {

@@ -272,3 +272,11 @@ export function apply(ctx: Context): void {
     return async () => { controller.abort(); await running }
   })
 }
+
+export {
+  repositoryKind as githubKind,
+  RepositoryConfigSchema as GithubConfigSchema,
+  type RepositoryConfig as GithubConfig,
+}
+export { pollGithubRound, pollRound, pollTicketPulls, pollThreads, type Retry } from './github/index.ts'
+export { commentTrigger, type GithubComment } from './github/trigger.ts'

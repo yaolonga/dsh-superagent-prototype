@@ -7,7 +7,7 @@ import { Engine, type ChannelRef, type Trigger } from '../src/core/index.ts'
 import { Store } from '../src/app/store.ts'
 import { threadDetail } from '../src/app/views/threads.ts'
 import { SettingsSchema, settingsPolicy } from '../src/policy.ts'
-import { githubKind } from '../src/sources/github.ts'
+import { githubKind } from '../src/sources/repo/index.ts'
 import { githubLink } from '../src/sources/repo/github/channel.ts'
 import { SourceRegistry } from '../src/sources/registry.ts'
 

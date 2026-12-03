@@ -23,7 +23,7 @@ import {
   dingtalkTriggerId,
   readDingTalkAdmissionImage,
   recordDingTalkTrigger,
-} from '../src/sources/dingtalk.ts'
+} from '../src/sources/dingtalk/index.ts'
 
 describe('DingTalk source', () => {
   beforeEach(() => {

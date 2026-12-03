@@ -3,11 +3,11 @@ import { getGiteaPull } from './client.ts'
 import type { Pull } from '../github/pull.ts'
 import type { SourceContext } from '../../host.ts'
 
-export async function readGiteaPull(ctx: SourceContext, number: number): Promise<Pull> {
+export async function readGiteaPull(ctx: SourceContext, number: number, signal?: AbortSignal): Promise<Pull> {
   const gitea = ctx.deployment.gitea
   if (!gitea) throw new Error('Missing Gitea deployment configuration')
   const { baseUrl, token } = gitea
-  const pr = await getGiteaPull(baseUrl, token, ctx.deployment.repository, number)
+  const pr = await getGiteaPull(baseUrl, token, ctx.deployment.repository, number, fetch, signal)
   return {
     number,
     title: pr.title,

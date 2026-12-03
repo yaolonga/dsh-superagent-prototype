@@ -8,10 +8,11 @@ import { pollGiteaRound } from './gitea/index.ts'
 import { pollGithubRound } from './github/index.ts'
 import { githubLink, sendGithub } from './github/channel.ts'
 import { githubThreadContext } from './github/read.ts'
-import { SOURCE } from './github/trigger.ts'
+import { repoThreadId, SOURCE } from './github/trigger.ts'
 import { health, sourceContext, type Health, type SourceContext } from '../host.ts'
 import type { Localized, SourceKind } from '../kind.ts'
 import { pause } from '../poll.ts'
+import { repoOriginOf, sameRepoOrigin } from './identity.ts'
 
 export const RepositoryConfigSchema = GithubAccountsSchema.extend({
   pollSeconds: z.number().int().min(60).max(3600).default(60),
@@ -152,6 +153,15 @@ export const repositoryKind: SourceKind<RepositoryConfig> = {
   ],
   scope: ({ meta }, config) => {
     const row = scopeOf(meta)
+    const event = meta.origin && typeof meta.origin === 'object' ? meta.origin as Record<string, unknown> : undefined
+    const current = repoOriginOf(config)
+    const incoming = event && (event.provider === 'github' || event.provider === 'gitea')
+      ? repoOriginOf({ provider: event.provider, baseUrl: typeof event.baseUrl === 'string' ? event.baseUrl : undefined, repository: typeof event.repository === 'string' ? event.repository : undefined })
+      : undefined
+    // A Gitea deployment must never admit legacy metadata-less GitHub events: their repository identity is unknown.
+    // GitHub keeps accepting legacy events because its canonical public host is stable and source-compatible.
+    const listened = incoming ? sameRepoOrigin(incoming, current) : current.provider === 'github'
+    if (!listened) return { listened: false, reason: 'repositoryOriginMismatch' }
     return { listened: true, observed: row !== undefined && config[OBSERVED[row]], ...(row ? { row } : {}) }
   },
   health: ['github'],
@@ -170,9 +180,28 @@ export const repositoryKind: SourceKind<RepositoryConfig> = {
     link: githubLink,
   },
   threadContext: githubThreadContext,
-  find: query => {
-    const number = (/^#?(\d+)$/.exec(query.trim()) ?? /\/(?:pull|pulls|issues)\/(\d+)/.exec(query))?.[1]
-    return { threads: number ? [`${SOURCE}:${number}`] : [], terms: [] }
+  find: (query, config) => {
+    const trimmed = query.trim()
+    const numeric = /^#?(\d+)$/.exec(trimmed)?.[1]
+    const urlMatch = /^(https?:\/\/[^\s)\]>]+)$/i.exec(trimmed)
+    if (urlMatch) {
+      try {
+        const url = new URL(urlMatch[1]!)
+        const origin = repoOriginOf(config ?? {})
+        let pathname = url.pathname
+        if (origin.provider === 'gitea') {
+          const base = origin.baseUrl ? new URL(origin.baseUrl) : undefined
+          const prefix = base?.pathname.replace(/\/$/, '') ?? ''
+          if (!base || url.origin !== base.origin || !url.pathname.startsWith(`${prefix}/`)) return { threads: [], terms: [] }
+          pathname = url.pathname.slice(prefix.length)
+        } else if (url.origin !== 'https://github.com') return { threads: [], terms: [] }
+        const number = /\/(?:pull|pulls|issues)\/(\d+)\/?$/i.exec(pathname)?.[1]
+        const repoMatch = /^\/([^/]+\/[^/]+)\/(?:pull|pulls|issues)\/\d+\/?$/i.exec(pathname)
+        if (!number || !repoMatch || !sameName(repoMatch[1]!, origin.repository ?? '')) return { threads: [], terms: [] }
+        return { threads: [`${SOURCE}:${repoThreadId(Number(number), origin)}`], terms: [] }
+      } catch { return { threads: [], terms: [] } }
+    }
+    return { threads: numeric ? [`${SOURCE}:${repoThreadId(Number(numeric), repoOriginOf(config ?? {}))}`] : [], terms: [] }
   },
   policy: {
     schema: z.object({

@@ -12,6 +12,8 @@ import { observePull, pullsOf, readPull, type Pull } from './pull.ts'
 import type { SourceContext } from '../../host.ts'
 import { KV } from '../../../kv.ts'
 import { cursorAt, POLL_HORIZON_MS, pollThreads as pollEach } from '../../poll.ts'
+import { repoOriginOf } from '../identity.ts'
+import { repoThreadNumber } from './trigger.ts'
 import { z } from 'zod'
 
 export { commentTrigger, type GithubComment } from './trigger.ts'
@@ -288,7 +290,8 @@ async function intakeComments(ctx: SourceContext, ref: PullRef, since: string, r
   }
 }
 export async function pollTicketPulls(ctx: SourceContext, signal?: AbortSignal, round = newRound(signal)): Promise<void> {
-  const numbers = [...new Set(ctx.tickets.open().flatMap(ticket => pullsOf(ticket, true)))]
+  const origin = repoOriginOf(ctx.deployment)
+  const numbers = [...new Set(ctx.tickets.open().flatMap(ticket => pullsOf(ticket, true, origin)))]
   for (const number of numbers) {
     if (stopped(ctx, round)) return
     try {
@@ -304,6 +307,7 @@ async function pollChecks(ctx: SourceContext, round: Round, number: number, pr: 
 }
 /** Polls subscribed Issue and PR Threads not already read in this round; a deleted (410) Issue is still polled within the horizon (costing one read) and does not fail the round. */
 export async function pollThreads(ctx: SourceContext, signal?: AbortSignal, round = newRound(signal)): Promise<void> {
+  const origin = repoOriginOf(ctx.deployment)
   await pollEach(ctx, SOURCE, () => stopped(ctx, round), async thread => {
     try { await pollThread(ctx, round, thread) }
     catch (error) {
@@ -311,7 +315,7 @@ export async function pollThreads(ctx: SourceContext, signal?: AbortSignal, roun
       if (deleted(error)) round.dropped.push(Number(thread.ref.id)); else round.failures.push(`${thread.key}: ${String(error)}`)
       throw error
     }
-  }, thread => round.read.has(Number(thread.ref.id)))
+  }, thread => !repoThreadNumber(thread.ref.id, origin) || round.read.has(Number(thread.ref.id)))
 }
 async function pollThread(ctx: SourceContext, round: Round, thread: Thread): Promise<void> {
   // The default branch's CI Thread has no Issue or PR to read; its CI arrives as Triggers.

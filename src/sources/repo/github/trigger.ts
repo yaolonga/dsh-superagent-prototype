@@ -11,11 +11,30 @@ export interface ForgeOrigin {
   repository?: string
 }
 
+/** Metadata kept on repository triggers so admission can reject an event from a previous deployment. */
+export function originMeta(origin?: ForgeOrigin): Record<string, unknown> {
+  // GitHub's public host and source name already identify its origin; retain the legacy shape for stored triggers.
+  return origin?.provider === 'gitea'
+    ? { origin: { provider: origin.provider, ...(origin.baseUrl ? { baseUrl: origin.baseUrl } : {}), ...(origin.repository ? { repository: origin.repository } : {}) } }
+    : {}
+}
+
 export function repoThreadId(numberOrBranch: number | string, origin?: ForgeOrigin): string {
   if (origin?.provider === 'gitea') {
-    return `gitea:${origin.baseUrl ?? ''}:${origin.repository ?? ''}:${numberOrBranch}`
+    return `gitea:${origin.baseUrl ? new URL(origin.baseUrl).href.replace(/\/$/, '') : ''}:${origin.repository ?? ''}:${numberOrBranch}`
   }
   return String(numberOrBranch)
+}
+
+/** Returns a numeric Thread address only when it belongs to the requested repository origin. */
+export function repoThreadNumber(threadId: string, origin: ForgeOrigin): number | undefined {
+  const prefix = origin.provider === 'gitea'
+    ? `gitea:${origin.baseUrl ? new URL(origin.baseUrl).href.replace(/\/$/, '') : ''}:${origin.repository ?? ''}:`
+    : ''
+  const number = origin.provider === 'github'
+    ? /^\d+$/.test(threadId) ? threadId : undefined
+    : threadId.startsWith(prefix) ? threadId.slice(prefix.length) : undefined
+  return number && /^\d+$/.test(number) ? Number(number) : undefined
 }
 
 function originKeyPrefix(kind: string, origin?: ForgeOrigin): string[] {
@@ -89,8 +108,12 @@ function commentText(comment: GithubComment, kind: 'conversation' | 'inline' | '
   const place = kind === 'inline' && comment.path ? reviewPlace(comment) : ''
   return [decision, place, comment.body ?? ''].filter(Boolean).join('\n\n')
 }
-export const mentions = (text: string, login: string): boolean =>
-  new RegExp(`(?:^|[^a-zA-Z0-9_.-])@${escapeRegExp(login)}(?![a-zA-Z0-9_.-])`, 'i').test(text)
+export const mentions = (text: string, login: string, provider: ForgeOrigin['provider'] = 'github'): boolean => {
+  // Gitea permits dots inside account names. A final dot remains sentence punctuation, while `.name` is part of another login.
+  const leftChars = provider === 'gitea' ? 'a-zA-Z0-9_.-' : 'a-zA-Z0-9_.-'
+  const right = provider === 'gitea' ? '(?![a-zA-Z0-9_-]|\\.[a-zA-Z0-9_-])' : '(?![a-zA-Z0-9_.-])'
+  return new RegExp(`(?<![@${leftChars}])@${escapeRegExp(login)}${right}`, 'i').test(text)
+}
 const author = (user: { login: string; type?: string }, agent: string) =>
   ({ actor: { source: SOURCE, id: user.login }, human: isHumanLogin(user) && !sameName(user.login, agent) })
 /** Builds a trigger for a comment or review; text is empty for a bodyless comment or a `COMMENTED` review without a body. */
@@ -107,10 +130,10 @@ export function commentTrigger(
   const id = key(...originKeyPrefix('comment', origin), comment.html_url ?? `${SOURCE}:${threadId}`, String(comment.id), version)
   return { id, source: SOURCE, threads: [{ source: SOURCE, id: threadId }], ...author(comment.user, agent), at,
     text: commentText(comment, kind),
-    ...(mentions(comment.body ?? '', agent) ? { addressed: 'mention' as const } : {}),
+    ...(mentions(comment.body ?? '', agent, origin?.provider) ? { addressed: 'mention' as const } : {}),
     channel: githubChannel(ref.number, comment.html_url ?? undefined, origin),
     ...(comment.html_url ?? ref.url ? { url: comment.html_url ?? ref.url } : {}),
-    meta: { number: ref.number, isPr: ref.isPr, ...(ref.prAuthor ? { prAuthor: ref.prAuthor } : {}), commentId: comment.id, kind,
+    meta: { number: ref.number, isPr: ref.isPr, ...originMeta(origin), ...(ref.prAuthor ? { prAuthor: ref.prAuthor } : {}), commentId: comment.id, kind,
       ...comment.path ? { path: comment.path, line: comment.line ?? comment.original_line ?? null } : {},
       ...comment.in_reply_to_id ? { inReplyTo: comment.in_reply_to_id } : {} } }
 }
@@ -124,26 +147,26 @@ export function issueTrigger(issue: Opened, agent: string, origin?: ForgeOrigin)
   return { id: key(...originKeyPrefix('issue', origin), String(issue.number)), source: SOURCE,
     threads: [{ source: SOURCE, id: threadId }], ...author(issue.user, agent), at: issue.created_at,
     text: `${issue.title}\n\n${body}`,
-    ...(mentions(body, agent) ? { addressed: 'mention' as const } : {}),
-    channel: githubChannel(issue.number, issue.html_url, origin), url: issue.html_url, meta: { number: issue.number, isPr: false, kind: 'issue' } }
+    ...(mentions(body, agent, origin?.provider) ? { addressed: 'mention' as const } : {}),
+    channel: githubChannel(issue.number, issue.html_url, origin), url: issue.html_url, meta: { number: issue.number, isPr: false, kind: 'issue', ...originMeta(origin) } }
 }
 /**
  * Builds the trigger for a newly opened PR's title and description.
  * PR and Issue numbers share one sequence in GitHub and never collide, so this reuses `issueTrigger`'s `github-issue` ID format.
  */
 export function pullTrigger(pull: Opened, agent: string, origin?: ForgeOrigin): Trigger {
-  return { ...issueTrigger(pull, agent, origin), meta: { number: pull.number, isPr: true, prAuthor: pull.user.login, kind: 'pull' } }
+  return { ...issueTrigger(pull, agent, origin), meta: { number: pull.number, isPr: true, prAuthor: pull.user.login, kind: 'pull', ...originMeta(origin) } }
 }
 /** Builds a trigger for a default-branch CI transition; default-branch CI has no person to reply to, so it has no `channel`. */
 export function branchCiTrigger(branch: string, sha: string, revision: number, summary: string, url: string, origin?: ForgeOrigin): Trigger {
   return { id: key(...originKeyPrefix('ci', origin), `branch:${branch}`, String(revision)), source: SOURCE,
     threads: [{ source: SOURCE, id: repoThreadId(`ci:${branch}`, origin) }], actor: { source: SOURCE, id: '' }, human: false, at: new Date().toISOString(),
-    text: summary, url, meta: { ci: true, branch, sha, revision } }
+    text: summary, url, meta: { ci: true, branch, sha, revision, ...originMeta(origin) } }
 }
 export function ciTrigger(pr: { number: number; html_url: string; user: { login: string } }, revision: number, summary: string, origin?: ForgeOrigin): Trigger {
   const threadId = repoThreadId(pr.number, origin)
   return { id: key(...originKeyPrefix('ci', origin), String(pr.number), String(revision)), source: SOURCE, threads: [{ source: SOURCE, id: threadId }],
     actor: { source: SOURCE, id: '' }, human: false, at: new Date().toISOString(),
     text: summary, channel: githubChannel(pr.number, undefined, origin), url: pr.html_url,
-    meta: { number: pr.number, isPr: true, prAuthor: pr.user.login, ci: true, revision } }
+    meta: { number: pr.number, isPr: true, prAuthor: pr.user.login, ci: true, revision, ...originMeta(origin) } }
 }

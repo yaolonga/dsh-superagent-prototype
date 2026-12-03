@@ -4,14 +4,14 @@ import { getGiteaContents, getGiteaIssue, getGiteaPull, listGiteaCommitStatuses,
 import type { CiSnapshot } from '../common.ts'
 import type { ContextMessage } from '../../kind.ts'
 
-export async function readGiteaPath(commands: Commands, path: string, kind: 'file' | 'directory'): Promise<string> {
+export async function readGiteaPath(commands: Commands, path: string, kind: 'file' | 'directory', signal?: AbortSignal): Promise<string> {
   const gitea = commands.deployment.gitea
   if (!gitea) throw new Error('Missing Gitea deployment configuration')
   const parts = path.split('/').filter(part => part && part !== '.')
   if (parts.some(part => part === '..' || part.startsWith('.') || part === 'node_modules')) {
     throw new Error('Only non-hidden repository source paths are available')
   }
-  const result = await getGiteaContents(gitea.baseUrl, gitea.token, commands.deployment.repository, parts.join('/'))
+  const result = await getGiteaContents(gitea.baseUrl, gitea.token, commands.deployment.repository, parts.join('/'), fetch, signal)
   if (kind === 'file') {
     if (Array.isArray(result) || result.type !== 'file') throw new Error(`${path} is not a file`)
     if (result.encoding === 'base64' && typeof result.content === 'string') {
@@ -28,8 +28,9 @@ export async function pullGiteaChecks(
   token: string,
   repository: string,
   head: string,
+  signal?: AbortSignal,
 ): Promise<CiSnapshot> {
-  const raw = await listGiteaCommitStatuses(baseUrl, token, repository, head)
+  const raw = await listGiteaCommitStatuses(baseUrl, token, repository, head, fetch, signal)
   const latest = new Map<string, string>()
   for (const s of raw) if (s.context && !latest.has(s.context)) latest.set(s.context, s.status)
   return {
@@ -44,18 +45,19 @@ export async function readGitea(
   kind: 'issues' | 'pulls',
   number: number,
   section: string | undefined,
+  signal?: AbortSignal,
 ): Promise<unknown> {
   const gitea = commands.deployment.gitea
   if (!gitea) throw new Error('Missing Gitea deployment configuration')
   const { baseUrl, token } = gitea
   const repo = commands.deployment.repository
   if (section === 'checks') {
-    const pr = await getGiteaPull(baseUrl, token, repo, number)
-    return pullGiteaChecks(baseUrl, token, repo, pr.head?.sha ?? '')
+    const pr = await getGiteaPull(baseUrl, token, repo, number, fetch, signal)
+    return pullGiteaChecks(baseUrl, token, repo, pr.head?.sha ?? '', signal)
   }
   if (!section) {
     if (kind === 'pulls') {
-      const pr = await getGiteaPull(baseUrl, token, repo, number)
+      const pr = await getGiteaPull(baseUrl, token, repo, number, fetch, signal)
       return {
         number: pr.number,
         title: pr.title,
@@ -69,7 +71,7 @@ export async function readGitea(
         text: pr.body ?? '',
       }
     }
-    const issue = await getGiteaIssue(baseUrl, token, repo, number)
+    const issue = await getGiteaIssue(baseUrl, token, repo, number, fetch, signal)
     return {
       number: issue.number,
       title: issue.title,
@@ -81,7 +83,7 @@ export async function readGitea(
     }
   }
   if (section === 'comments') {
-    const comments = await listGiteaIssueComments(baseUrl, token, repo, number)
+    const comments = await listGiteaIssueComments(baseUrl, token, repo, number, fetch, signal)
     return {
       messages: comments.map(c => ({
         id: String(c.id),
@@ -99,6 +101,7 @@ export async function giteaConversationPage(
   commands: Commands,
   number: number,
   page: number,
+  signal?: AbortSignal,
 ): Promise<{ messages: ContextMessage[]; next_resource: string | null }> {
   const gitea = commands.deployment.gitea
   if (!gitea) throw new Error('Missing Gitea deployment configuration')
@@ -106,7 +109,7 @@ export async function giteaConversationPage(
   const repo = commands.deployment.repository
   const messages: ContextMessage[] = []
   if (page === 1) {
-    const issue = await getGiteaIssue(baseUrl, token, repo, number)
+    const issue = await getGiteaIssue(baseUrl, token, repo, number, fetch, signal)
     messages.push({
       id: issue.html_url ?? String(issue.number),
       from: issue.user?.login ?? issue.user?.username ?? '',
@@ -114,7 +117,7 @@ export async function giteaConversationPage(
       text: `${issue.title}\n\n${issue.body ?? ''}`,
       ...(issue.html_url ? { url: issue.html_url } : {}),
     })
-    const comments = await listGiteaIssueComments(baseUrl, token, repo, number)
+    const comments = await listGiteaIssueComments(baseUrl, token, repo, number, fetch, signal)
     messages.push(...comments.map(c => ({
       id: c.html_url ?? String(c.id),
       from: c.user?.login ?? c.user?.username ?? '',

@@ -1,7 +1,7 @@
 /** Shared repository helpers for CI check snapshots, thread naming, and idempotent reply markers across GitHub, Gitea, and future forges. */
 import { key, type ThreadFact } from '../../core/index.ts'
 import { sameName } from '../../infra/text.ts'
-import { KV } from '../../kv.ts'
+import { KV, record } from '../../kv.ts'
 import { ciTrigger, repoThreadId, SOURCE, type ForgeOrigin } from './github/trigger.ts'
 import type { Pull } from './github/pull.ts'
 import type { SourceContext } from '../host.ts'
@@ -58,10 +58,9 @@ export async function reconcilePullCi(
   origin?: ForgeOrigin,
 ): Promise<void> {
   const fingerprint = key(JSON.stringify(snapshot))
-  const ciKey = origin?.provider === 'gitea'
-    ? key('gitea-ci', origin.baseUrl ?? '', origin.repository ?? '', String(number))
-    : number
-  const stateKey = typeof ciKey === 'number' ? KV.github.ci(ciKey) : KV.github.ci(number)
+  const stateKey = origin?.provider === 'gitea'
+    ? record<{ fingerprint: string; revision: number }>(`gitea-ci:${key(origin.baseUrl ?? '', origin.repository ?? '', String(number))}`)
+    : KV.github.ci(number)
   const previous = ctx.state.get(stateKey)
   const threadId = repoThreadId(number, origin)
   if (previous?.fingerprint === fingerprint) {
@@ -75,9 +74,10 @@ export async function reconcilePullCi(
 }
 
 /** Sets a repository Issue/PR thread's display title and `#number` fact. */
-export function nameRepoThread(ctx: SourceContext, number: number, title: string): void {
-  ctx.threads.patch(`github:${number}`, { title })
-  ctx.threads.describe(`github:${number}`, { label: `#${number} ${title}`, facts: { number: { value: `#${number}` } } })
+export function nameRepoThread(ctx: SourceContext, number: number, title: string, origin?: ForgeOrigin): void {
+  const id = repoThreadId(number, origin)
+  ctx.threads.patch(`${SOURCE}:${id}`, { title })
+  ctx.threads.describe(`${SOURCE}:${id}`, { label: `#${number} ${title}`, facts: { number: { value: `#${number}` } } })
 }
 
 export const replyMarker = (messageId: string): string => `<!-- dsh-superagent:${messageId} -->`

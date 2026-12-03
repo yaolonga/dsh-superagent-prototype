@@ -72,6 +72,21 @@ describe('worker shims', () => {
 })
 
 describe('agent git configuration', () => {
+  it('preserves a Gitea deployment path prefix when rewriting SSH remotes', async () => {
+    const deployment = testDeployment({
+      stateDir: dir,
+      provider: 'gitea',
+      repository: 'team/demo',
+      gitea: { baseUrl: 'https://git.example.com/gitea', token: 'tok', login: 'bot', noreply: 'bot@example.com' },
+    })
+    await writeEnvironment(deployment, [])
+    const env = workerEnv({ PATH: process.env.PATH, ...agentVariables(dir) })
+    await exec('git', ['init', '-q', 'repo'], { cwd: dir, env })
+    await exec('git', ['-C', 'repo', 'remote', 'add', 'origin', 'git@git.example.com:team/demo.git'], { cwd: dir, env })
+    expect((await exec('git', ['-C', 'repo', 'remote', 'get-url', 'origin'], { cwd: dir, env })).stdout.trim())
+      .toBe('https://git.example.com/gitea/team/demo.git')
+  })
+
   it('ignores the operator\'s global and system git configuration, also after DSH drops credential-shaped variables', async () => {
     const home = join(dir, 'home'); mkdirSync(home)
     // Operator configuration that rewrites HTTPS to SSH, enables commit signing, and sets a credential helper.

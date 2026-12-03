@@ -106,7 +106,10 @@ export async function writeEnvironment(deployment: Pick<Deployment, 'stateDir' |
 
   let credentialSection: string[]
   if (useGitea) {
+    // Credentials are keyed by host origin, while SSH rewriting must retain a
+    // self-hosted deployment's path prefix (for example `/gitea`).
     const origin = new URL(gitea.baseUrl).origin
+    const rewriteBase = gitea.baseUrl.replace(/\/+$/, '')
     const host = new URL(gitea.baseUrl).host
     const helperPath = join(dir, 'git-credential-forge')
     await shim('git-credential-forge', [
@@ -127,7 +130,7 @@ export async function writeEnvironment(deployment: Pick<Deployment, 'stateDir' |
     ].join('\n'))
     credentialSection = [
       `[credential "${origin}"]`, `\thelper = ${gitQuote(helperPath)}`,
-      `[url "${origin}/"]`, `\tinsteadOf = git@${host}:`, `\tinsteadOf = ssh://git@${host}/`,
+      `[url "${rewriteBase}/"]`, `\tinsteadOf = git@${host}:`, `\tinsteadOf = ssh://git@${host}/`,
     ]
   } else {
     credentialSection = [

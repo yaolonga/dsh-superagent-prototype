@@ -121,7 +121,11 @@ export function composePrompt(config: PromptConfig, role: Role, environment?: st
   return promptParts(config, role, environment, policy).map(part => part.text).join('\n\n')
 }
 export function composeSkill(config: PromptConfig, name: string): string {
-  return name === 'feishu' || name === 'github' ? builtIn(config, `skill/${name}`) : config.skills[name] ?? ''
+  // Every packaged Source skill is a built-in part.  Keep this lookup in one
+  // place so providers which do not have a CLI (Gitea and DingTalk) still get
+  // their actual bundled instructions and can be overridden like the others.
+  if (Object.hasOwn(sourceSkills, name)) return builtIn(config, `skill/${name as keyof typeof sourceSkills}`)
+  return config.skills[name] ?? ''
 }
 
 /** An override whose built-in text changed since its `base`, with that text when kept, or whose part this version no longer has. */

@@ -7,8 +7,10 @@ import type { Commands } from '../infra/commands.ts'
 import type { SourceContext, SourceHost } from './host.ts'
 
 export interface Localized { zh: string; en: string }
+/** Condition under which a field is shown in the Source settings card. */
+export interface FieldCondition { field: string; equals: string | boolean }
 /** `advanced` folds a rarely changed field (such as a polling tunable) behind the card's Advanced section. */
-interface FieldBase { key: string; label: Localized; hint?: Localized; advanced?: true }
+interface FieldBase { key: string; label: Localized; hint?: Localized; advanced?: true; visibleWhen?: FieldCondition }
 /**
  * Configuration field specification; `rows` edits a list of records keyed by its first column, `choose` picks from
  * resolved source labels, and `fact` displays a read-only value from `facts`.

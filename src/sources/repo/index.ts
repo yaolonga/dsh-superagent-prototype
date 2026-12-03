@@ -72,25 +72,28 @@ export const repositoryKind: SourceKind<RepositoryConfig> = {
     {
       key: 'cli',
       type: 'text',
-      label: { zh: 'GitHub CLI（仅 GitHub 需要）', en: 'GitHub CLI (GitHub only)' },
+      visibleWhen: { field: 'provider', equals: 'github' },
+      label: { zh: 'GitHub CLI', en: 'GitHub CLI' },
       hint: {
-        zh: '托管平台选 GitHub 时填写：命令名或绝对路径（通常是用 GH_CONFIG_DIR 登录的 gh 包装脚本）。选择 Gitea 时留空即可。',
-        en: 'Required when Platform is GitHub: command name or absolute path to gh. Leave blank for Gitea.',
+        zh: '命令名或绝对路径（通常是用 GH_CONFIG_DIR 登录的 gh 包装脚本）。',
+        en: 'Command name or absolute path to gh (usually a wrapper script with GH_CONFIG_DIR).',
       },
     },
     {
       key: 'baseUrl',
       type: 'text',
-      label: { zh: '平台地址（仅 Gitea 需要）', en: 'Host URL (Gitea only)' },
-      hint: { zh: '托管平台选 Gitea 时填写，例如 https://git.example.com。', en: 'Required when Platform is Gitea, e.g. https://git.example.com.' },
+      visibleWhen: { field: 'provider', equals: 'gitea' },
+      label: { zh: '平台地址', en: 'Host URL' },
+      hint: { zh: 'Gitea 实例地址，例如 https://git.example.com。', en: 'Gitea instance URL, e.g. https://git.example.com.' },
     },
     {
       key: 'token',
       type: 'text',
-      label: { zh: '访问令牌（仅 Gitea 需要）', en: 'Access Token (Gitea only)' },
+      visibleWhen: { field: 'provider', equals: 'gitea' },
+      label: { zh: '访问令牌', en: 'Access Token' },
       hint: {
-        zh: '托管平台选 Gitea 时填写具备仓库读写权限的 Personal Access Token。',
-        en: 'Personal Access Token with repository read/write access for Gitea.',
+        zh: '具备仓库读写权限的 Personal Access Token。',
+        en: 'Personal Access Token with repository read/write access.',
       },
     },
     {

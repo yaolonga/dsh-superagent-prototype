@@ -70,6 +70,7 @@ export interface ResourceHost {
   /** Whether a Session may read `revision` (the revision it currently runs under or any revision it ran under previously). */
   mayRead(sessionId: string, revision: number): boolean
   feishuPageSize(): number
+  dingtalkPageSize?(): number
   sourceLink(trigger: Trigger, signal?: AbortSignal): Promise<{ source_url?: string; source_url_read?: string }>
 }
 export interface MainResourceHost extends ResourceHost {
@@ -216,7 +217,8 @@ const ROUTES: readonly Route[] = [
     const source = trigger(read.host, read.rest.split('/')[0]!, read.ticketId)
     const ref = dingtalkRef(source)
     if (!ref) throw new Error('A DingTalk source trigger is required')
-    return sourcePage(read, 'dingtalk', async () => dingtalkRead(ref, read.resource, read.host.feishuPageSize(), source))
+    const pageSize = read.host.dingtalkPageSize?.() ?? 20
+    return sourcePage(read, 'dingtalk', async () => dingtalkRead(ref, read.resource, pageSize, source))
   }],
   ['github/', read => sourcePage(read, 'github', () => readGithub(read.host.commands.withSignal(read.signal), read.resource))],
   ['trigger/', async read => {

@@ -14,6 +14,7 @@ import {
 } from './dingtalk-trigger.ts'
 import { sourceContext } from './host.ts'
 import type { SourceKind } from './kind.ts'
+import type { SourceRegistry } from './registry.ts'
 
 export {
   SOURCE,
@@ -182,6 +183,9 @@ export const dingtalkKind: SourceKind<DingTalkConfig> = {
     }),
   },
 }
+
+export const dingtalkSettings = (sources: SourceRegistry): DingTalkConfig =>
+  sources.instance<DingTalkConfig>(SOURCE)?.config ?? DingTalkConfigSchema.parse({})
 
 export const name = 'dsh-superagent-dingtalk'
 export const inject = ['orchestrator']

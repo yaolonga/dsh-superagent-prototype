@@ -10,8 +10,10 @@ import {
 } from './dingtalk-client.ts'
 import { bindDingTalkCredentials, bindDingTalkState, recordDingTalkTrigger } from './dingtalk-read.ts'
 import { dingtalkTrigger, SOURCE } from './dingtalk-trigger.ts'
+import { dingtalkKind, type DingTalkConfig } from './dingtalk.ts'
 import { health, type SourceContext } from './host.ts'
-import type { DingTalkConfig } from './dingtalk.ts'
+
+const MAX_CACHED_LABELS = 200
 
 export const consumerRetry = (previous: number | undefined, ranMs: number): number =>
   previous === undefined || ranMs >= 60_000 ? 1000 : Math.min(previous * 2, 60_000)
@@ -20,13 +22,25 @@ function cacheChatLabel(ctx: SourceContext, msg: DingTalkBotMessage): void {
   if (!msg.conversationId || !msg.conversationTitle) return
   const current = ctx.state.get(KV.sources.labels(SOURCE)) ?? {}
   if (current[msg.conversationId] === msg.conversationTitle) return
-  ctx.state.set(KV.sources.labels(SOURCE), { ...current, [msg.conversationId]: msg.conversationTitle })
+  const entries = Object.entries({ ...current, [msg.conversationId]: msg.conversationTitle })
+  const bounded = entries.length > MAX_CACHED_LABELS ? entries.slice(entries.length - MAX_CACHED_LABELS) : entries
+  ctx.state.set(KV.sources.labels(SOURCE), Object.fromEntries(bounded))
 }
 
-async function receiveTrigger(ctx: SourceContext, msg: DingTalkBotMessage, trigger: Trigger): Promise<void> {
-  cacheChatLabel(ctx, msg)
-  recordDingTalkTrigger(trigger, ctx.state)
+export async function processDingTalkMessage(
+  ctx: SourceContext,
+  config: DingTalkConfig,
+  msg: DingTalkBotMessage,
+): Promise<void> {
+  const trigger = dingtalkTrigger(msg)
+  if (!trigger) return
+  const scope = dingtalkKind.scope!(trigger, config)
+  if (scope.listened) {
+    cacheChatLabel(ctx, msg)
+    recordDingTalkTrigger(trigger, ctx.state)
+  }
   await ctx.receive(trigger)
+  if (!scope.listened) return
   const chatId = String(trigger.meta.chatId ?? '')
   if (!chatId) return
   const name = ctx.state.get(KV.sources.labels(SOURCE))?.[chatId] ?? msg.conversationTitle ?? chatId
@@ -57,26 +71,32 @@ async function connectStream(ctx: SourceContext, config: DingTalkConfig, signal:
       ctx.report(SOURCE, { state: 'ready', detail: 'DingTalk Stream connected' })
     })
 
+    let chain = Promise.resolve()
     ws.addEventListener('message', event => {
-      try {
-        const frame = JSON.parse(String(event.data)) as StreamFrame
-        if (frame.type === 'SYSTEM' && frame.headers.topic === 'ping') {
-          ws.send(streamAck(frame.headers.messageId, frame.data))
-          return
+      chain = chain.then(async () => {
+        try {
+          const frame = JSON.parse(String(event.data)) as StreamFrame
+          if (frame.type === 'SYSTEM' && frame.headers.topic === 'ping') {
+            ws.send(streamAck(frame.headers.messageId, frame.data))
+            return
+          }
+          if (frame.type === 'SYSTEM' && frame.headers.topic === 'disconnect') {
+            ws.close()
+            return
+          }
+          if (frame.type === 'CALLBACK' && frame.headers.topic === '/v1.0/im/bot/messages/get') {
+            const payload = JSON.parse(frame.data) as DingTalkBotMessage
+            await processDingTalkMessage(ctx, config, payload)
+            // Ack only after parsing, scope-checked caching, and durable ctx.receive() succeed.
+            ws.send(streamAck(frame.headers.messageId, { status: 'SUCCESS' }))
+          }
+        } catch (error) {
+          ctx.report(SOURCE, {
+            state: 'error',
+            detail: `DingTalk message handling failed: ${error instanceof Error ? error.message : String(error)}`,
+          })
         }
-        if (frame.type === 'SYSTEM' && frame.headers.topic === 'disconnect') {
-          ws.close()
-          return
-        }
-        if (frame.type === 'CALLBACK' && frame.headers.topic === '/v1.0/im/bot/messages/get') {
-          ws.send(streamAck(frame.headers.messageId, { status: 'SUCCESS' }))
-          const payload = JSON.parse(frame.data) as DingTalkBotMessage
-          const trigger = dingtalkTrigger(payload)
-          if (trigger) void receiveTrigger(ctx, payload, trigger).catch(() => {})
-        }
-      } catch {
-        // Ignore malformed frames so a single frame does not drop the stream.
-      }
+      })
     })
 
     ws.addEventListener('close', () => finish())

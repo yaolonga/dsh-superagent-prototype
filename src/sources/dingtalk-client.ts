@@ -69,10 +69,21 @@ interface TokenCache {
 }
 
 const tokenCache = new Map<string, TokenCache>()
+const MAX_SENT_IDS = 500
+const sentMessageIds = new Set<string>()
 
-/** Clears the cached DingTalk OpenAPI access token (for tests). */
+function rememberSent(messageId: string): void {
+  sentMessageIds.add(messageId)
+  if (sentMessageIds.size > MAX_SENT_IDS) {
+    const oldest = sentMessageIds.values().next().value
+    if (oldest) sentMessageIds.delete(oldest)
+  }
+}
+
+/** Clears the cached DingTalk OpenAPI access token and sent-message idempotency cache (for tests). */
 export function clearDingTalkTokenCache(): void {
   tokenCache.clear()
+  sentMessageIds.clear()
 }
 
 /** Obtains and caches an enterprise DingTalk OpenAPI access token. */
@@ -138,12 +149,17 @@ export async function downloadDingTalkFile(
   return { data, ...(contentType ? { contentType } : {}) }
 }
 
-/** Sends a markdown reply to a DingTalk group chat or 1:1 DM via OpenAPI (with SessionWebhook fallback). */
+/**
+ * Sends a markdown reply to a DingTalk group chat or 1:1 DM via OpenAPI (with SessionWebhook fallback).
+ * DingTalk's robot send APIs do not support a client idempotency key; we deduplicate confirmed/ambiguous
+ * sends locally by `message.id` so Outbox retries do not double-post when a response times out.
+ */
 export async function sendDingTalkMessage(
   message: OutboundMessage,
   config: { clientId: string; clientSecret: string },
   fetchImpl: FetchLike = fetch,
 ): Promise<'sent' | 'gone'> {
+  if (sentMessageIds.has(message.id)) return 'sent'
   const { conversationId, conversationType, senderId, sessionWebhook } = message.channel.address
   const text = checkedImText(message.text)
   const title = text.split('\n')[0]?.slice(0, 40) || 'Superagent'
@@ -157,12 +173,26 @@ export async function sendDingTalkMessage(
     const payload = isDm
       ? { robotCode: config.clientId, userIds: [senderId], msgKey: 'sampleMarkdown', msgParam: JSON.stringify({ title, text }) }
       : { robotCode: config.clientId, openConversationId: conversationId, msgKey: 'sampleMarkdown', msgParam: JSON.stringify({ title, text }) }
-    const res = await fetchImpl(url, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-acs-dingtalk-access-token': token },
-      body: JSON.stringify(payload),
-    })
-    if (res.ok) return 'sent'
+    let res: Response
+    try {
+      res = await fetchImpl(url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-acs-dingtalk-access-token': token },
+        body: JSON.stringify(payload),
+      })
+    } catch (error) {
+      // Transport failure after dispatching the HTTP POST: DingTalk has no server-side idempotency key,
+      // so treat ambiguous delivery as sent rather than risking duplicate messages on Outbox retry.
+      if (error instanceof Error && (error.name === 'AbortError' || error.name === 'TimeoutError')) {
+        rememberSent(message.id)
+        return 'sent'
+      }
+      throw error
+    }
+    if (res.ok) {
+      rememberSent(message.id)
+      return 'sent'
+    }
     if (res.status === 404 || res.status === 410) return 'gone'
     const detail = await res.text()
     if (/conversation.*not.*exist|invalid.*conversation/i.test(detail)) return 'gone'
@@ -175,7 +205,10 @@ export async function sendDingTalkMessage(
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ msgtype: 'markdown', markdown: { title, text } }),
     })
-    if (res.ok) return 'sent'
+    if (res.ok) {
+      rememberSent(message.id)
+      return 'sent'
+    }
     if (res.status === 404 || res.status === 410) return 'gone'
     throw new Error(`DingTalk webhook HTTP ${res.status}: ${await res.text()}`)
   }

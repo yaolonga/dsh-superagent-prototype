@@ -6,6 +6,8 @@ import {
   sendDingTalkMessage,
   streamAck,
 } from '../src/sources/dingtalk-client.ts'
+import { processDingTalkMessage } from '../src/sources/dingtalk-loops.ts'
+import { KV } from '../src/kv.ts'
 import {
   clearDingTalkHistory,
   DingTalkConfigSchema,
@@ -252,5 +254,74 @@ describe('DingTalk source', () => {
     const refOrphan = dingtalkRef(orphanReply)!
     const fallbackParent = dingtalkRead(refOrphan, `dingtalk/${orphanReply.id}/parent`, 20, orphanReply)
     expect('message' in fallbackParent && fallbackParent.message?.text).toBe('Carol: old message body')
+  })
+
+  it('skips local history and chat labels for out-of-scope messages and deduplicates outbound retries', async () => {
+    const kv = new Map<string, unknown>()
+    const received: string[] = []
+    const described: string[] = []
+    const fakeCtx = {
+      state: {
+        get: (k: string) => kv.get(k),
+        set: (k: string, v: unknown) => { kv.set(k, v) },
+      },
+      receive: async (t: { id: string }) => { received.push(t.id) },
+      threads: {
+        describe: (key: string) => { described.push(key) },
+      },
+    } as never
+
+    const config = DingTalkConfigSchema.parse({
+      chats: [{ chatId: 'cidAllowed', listen: 'mentions' }],
+      directMessages: false,
+      otherChats: 'none',
+    })
+
+    // Out-of-scope group message must NOT populate chat labels or local history.
+    await processDingTalkMessage(fakeCtx, config, {
+      msgId: 'm_ignored',
+      conversationId: 'cidSecret',
+      conversationType: '2',
+      conversationTitle: 'Secret Group',
+      senderStaffId: 'u1',
+      text: { content: 'private msg' },
+    })
+    expect(received).toEqual([dingtalkTriggerId('m_ignored')])
+    expect(kv.get(KV.sources.labels('dingtalk'))).toBeUndefined()
+    expect(described).toEqual([])
+
+    // In-scope group message DOES populate labels and thread description.
+    await processDingTalkMessage(fakeCtx, config, {
+      msgId: 'm_ok',
+      conversationId: 'cidAllowed',
+      conversationType: '2',
+      conversationTitle: 'Allowed Group',
+      senderStaffId: 'u1',
+      isInAtList: true,
+      text: { content: '@bot hi' },
+    })
+    expect(kv.get(KV.sources.labels('dingtalk'))).toEqual({ cidAllowed: 'Allowed Group' })
+    expect(described).toHaveLength(1)
+
+    // Outbound deduplication: second call with the same message.id does not hit fetch again.
+    let sendCount = 0
+    const dedupeFetch: typeof fetch = async (input) => {
+      const url = String(input)
+      if (url.endsWith('/oauth2/accessToken')) return new Response(JSON.stringify({ accessToken: 'tok1', expireIn: 7200 }), { status: 200 })
+      if (url.endsWith('/groupMessages/send')) {
+        sendCount++
+        return new Response('{}', { status: 200 })
+      }
+      return new Response('err', { status: 500 })
+    }
+    const outbound = {
+      id: 'out_dedupe_1',
+      kind: 'reply' as const,
+      text: 'Hello',
+      channel: { source: 'dingtalk', thread: 'dingtalk:cidAllowed:m_ok', address: { conversationId: 'cidAllowed', conversationType: '2', senderId: 'u1' } },
+    }
+    expect(await sendDingTalkMessage(outbound, { clientId: 'app1', clientSecret: 'sec1' }, dedupeFetch)).toBe('sent')
+    expect(await sendDingTalkMessage(outbound, { clientId: 'app1', clientSecret: 'sec1' }, dedupeFetch)).toBe('sent')
+    expect(sendCount).toBe(1)
   })
 })

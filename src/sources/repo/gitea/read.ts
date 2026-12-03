@@ -1,8 +1,8 @@
 /** Read-only Gitea issue, PR, comment, and commit-status inspection for assessments and workers. */
-import type { Commands } from '../infra/commands.ts'
-import { getGiteaIssue, getGiteaPull, listGiteaCommitStatuses, listGiteaIssueComments } from './gitea-client.ts'
-import type { CiSnapshot } from './repo-common.ts'
-import type { ContextMessage } from './kind.ts'
+import type { Commands } from '../../../infra/commands.ts'
+import { getGiteaIssue, getGiteaPull, listGiteaCommitStatuses, listGiteaIssueComments } from './client.ts'
+import type { CiSnapshot } from '../common.ts'
+import type { ContextMessage } from '../../kind.ts'
 
 export async function pullGiteaChecks(
   baseUrl: string,

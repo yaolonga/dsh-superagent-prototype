@@ -1,13 +1,13 @@
 /** GitHub outbound channel: posts issue/PR comments and review thread replies under the agent account. */
 import { z } from 'zod'
-import type { OutboundMessage } from '../core/index.ts'
-import { CliError } from '../infra/commands.ts'
-import { sameName } from '../infra/text.ts'
-import { sendGitea } from './gitea-channel.ts'
-import { replyMarker } from './repo-common.ts'
-import type { SourceContext } from './host.ts'
-import type { ChannelLink, ChannelLinks } from './kind.ts'
-import { githubAddress, githubPage } from './github-trigger.ts'
+import type { OutboundMessage } from '../../../core/index.ts'
+import { CliError } from '../../../infra/commands.ts'
+import { sameName } from '../../../infra/text.ts'
+import { sendGitea } from '../gitea/channel.ts'
+import { replyMarker } from '../common.ts'
+import type { SourceContext } from '../../host.ts'
+import type { ChannelLink, ChannelLinks } from '../../kind.ts'
+import { githubAddress, githubPage } from './trigger.ts'
 
 const CommentSchema = z.looseObject({
   id: z.number(), body: z.string().nullish(), in_reply_to_id: z.number().nullish(), user: z.looseObject({ login: z.string() }).nullish(),

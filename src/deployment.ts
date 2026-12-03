@@ -7,8 +7,8 @@ import s from '@deepseek-ai/schemastery'
 import { z } from 'zod'
 import type { SubprocessRuntime } from '@deepseek-ai/dsh-subprocess'
 import { runAsWorker, sameDirectory, withoutDirectory, workerBin } from './infra/environment.ts'
-import { getGiteaRepo, getGiteaUser } from './sources/gitea-client.ts'
-import { normalizeForgeBaseUrl, type ForgeKind } from './sources/forge-provider.ts'
+import { getGiteaRepo, getGiteaUser } from './sources/repo/gitea/client.ts'
+import { normalizeForgeBaseUrl, type ForgeKind } from './sources/repo/provider.ts'
 import { SetupError } from './setup.ts'
 
 const reason = (error: unknown): string => error instanceof Error ? error.message : String(error)

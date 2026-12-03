@@ -1,11 +1,11 @@
 /** Pull request binding, lifecycle observation, and terminal IM notification helpers. */
 import { z } from 'zod'
-import { key, liveTicket, type Follow, type OutboundMessage, type ThreadFact, type Ticket } from '../core/index.ts'
-import type { Deployment } from '../deployment.ts'
-import { sameName } from '../infra/text.ts'
-import { readGiteaPull } from './gitea-pull.ts'
-import type { SourceContext } from './host.ts'
-import { githubPage, SOURCE, UserSchema } from './github-trigger.ts'
+import { key, liveTicket, type Follow, type OutboundMessage, type ThreadFact, type Ticket } from '../../../core/index.ts'
+import type { Deployment } from '../../../deployment.ts'
+import { sameName } from '../../../infra/text.ts'
+import { readGiteaPull } from '../gitea/pull.ts'
+import type { SourceContext } from '../../host.ts'
+import { githubPage, SOURCE, UserSchema } from './trigger.ts'
 
 const PullSchema = z.looseObject({
   title: z.string().optional(), state: z.string(), html_url: z.string(), user: UserSchema,

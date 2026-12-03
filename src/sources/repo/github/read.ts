@@ -1,12 +1,12 @@
 /** Read-only GitHub repository, conversation, and CI check inspection for assessments and workers. */
 import { z } from 'zod'
-import { validItems, type Commands, type Tally } from '../infra/commands.ts'
-import { giteaConversationPage, pullGiteaChecks, readGitea } from './gitea-read.ts'
-import { ciCounts, ciFact, ciFailures, ciSummary, type CiSnapshot } from './repo-common.ts'
-import { CommentSchema, IssueSchema, isHumanLogin, reviewPlace, type GithubComment } from './github-trigger.ts'
-import type { ContextMessage, ThreadContext } from './kind.ts'
+import { validItems, type Commands, type Tally } from '../../../infra/commands.ts'
+import { giteaConversationPage, pullGiteaChecks, readGitea } from '../gitea/read.ts'
+import { ciCounts, ciFact, ciFailures, ciSummary, type CiSnapshot } from '../common.ts'
+import { CommentSchema, IssueSchema, isHumanLogin, reviewPlace, type GithubComment } from './trigger.ts'
+import type { ContextMessage, ThreadContext } from '../../kind.ts'
 
-export { ciCounts, ciFact, ciFailures, ciSummary, type CiSnapshot } from './repo-common.ts'
+export { ciCounts, ciFact, ciFailures, ciSummary, type CiSnapshot } from '../common.ts'
 
 const CheckSchema = z.looseObject({ name: z.string(), status: z.string(), conclusion: z.string().nullable() })
 const StatusSchema = z.looseObject({ context: z.string(), state: z.string() })

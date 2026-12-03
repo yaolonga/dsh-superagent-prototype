@@ -1,10 +1,10 @@
 /** Shared repository helpers for CI check snapshots, thread naming, and idempotent reply markers across GitHub, Gitea, and future forges. */
-import { key, type ThreadFact } from '../core/index.ts'
-import { sameName } from '../infra/text.ts'
-import { KV } from '../kv.ts'
-import { ciTrigger } from './github-trigger.ts'
-import type { Pull } from './github-pull.ts'
-import type { SourceContext } from './host.ts'
+import { key, type ThreadFact } from '../../core/index.ts'
+import { sameName } from '../../infra/text.ts'
+import { KV } from '../../kv.ts'
+import { ciTrigger } from './github/trigger.ts'
+import type { Pull } from './github/pull.ts'
+import type { SourceContext } from '../host.ts'
 
 export interface CiCheck { name: string; status: string; conclusion: string | null }
 export interface CiStatus { context: string; state: string }

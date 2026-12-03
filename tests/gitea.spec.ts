@@ -4,11 +4,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Store } from '../src/app/store.ts'
 import { Prompts, defaultPrompts } from '../src/app/prompts.ts'
-import { FORGE_OPTIONS, forgeProvider, normalizeForgeBaseUrl } from '../src/sources/forge-provider.ts'
-import { getGiteaRepo, getGiteaUser, createGiteaIssueComment } from '../src/sources/gitea-client.ts'
-import { pullGiteaChecks } from '../src/sources/gitea-read.ts'
+import { FORGE_OPTIONS, forgeProvider, normalizeForgeBaseUrl } from '../src/sources/repo/provider.ts'
+import { getGiteaRepo, getGiteaUser, createGiteaIssueComment } from '../src/sources/repo/gitea/client.ts'
+import { pullGiteaChecks } from '../src/sources/repo/gitea/read.ts'
 import { GithubAccountsSchema, resolveDeployment } from '../src/deployment.ts'
-import { sendGithub } from '../src/sources/github-channel.ts'
+import { sendGithub } from '../src/sources/repo/github/channel.ts'
 
 describe('ForgeProvider strategy & Gitea support', () => {
   afterEach(() => {

@@ -1,8 +1,8 @@
 /** Gitea outbound channel: posts idempotent issue/PR comments via REST API. */
-import type { OutboundMessage } from '../core/index.ts'
-import { createGiteaIssueComment, listGiteaIssueComments } from './gitea-client.ts'
-import type { SourceContext } from './host.ts'
-import { hasPostedComment, replyMarker } from './repo-common.ts'
+import type { OutboundMessage } from '../../../core/index.ts'
+import { createGiteaIssueComment, listGiteaIssueComments } from './client.ts'
+import type { SourceContext } from '../../host.ts'
+import { hasPostedComment, replyMarker } from '../common.ts'
 
 export async function sendGitea(
   host: Pick<SourceContext, 'commands'>,

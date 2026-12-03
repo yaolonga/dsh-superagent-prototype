@@ -1,16 +1,16 @@
 /** Unified repository source kind (`provider: 'github' | 'gitea' | ...`), strategy dispatch, and Cordis plugin entry. */
 import type { Context } from '@deepseek-ai/cordis'
 import { z } from 'zod'
-import { GithubAccountsSchema } from '../deployment.ts'
-import { FORGE_OPTIONS } from './forge-provider.ts'
-import { pollGiteaRound } from './gitea-poll.ts'
-import { pollGithubRound } from './github.ts'
-import { githubLink, sendGithub } from './github-channel.ts'
-import { githubThreadContext } from './github-read.ts'
-import { SOURCE } from './github-trigger.ts'
-import { health, sourceContext, type Health, type SourceContext } from './host.ts'
-import type { Localized, SourceKind } from './kind.ts'
-import { pause } from './poll.ts'
+import { GithubAccountsSchema } from '../../deployment.ts'
+import { FORGE_OPTIONS } from './provider.ts'
+import { pollGiteaRound } from './gitea/index.ts'
+import { pollGithubRound } from './github/index.ts'
+import { githubLink, sendGithub } from './github/channel.ts'
+import { githubThreadContext } from './github/read.ts'
+import { SOURCE } from './github/trigger.ts'
+import { health, sourceContext, type Health, type SourceContext } from '../host.ts'
+import type { Localized, SourceKind } from '../kind.ts'
+import { pause } from '../poll.ts'
 
 export const RepositoryConfigSchema = GithubAccountsSchema.extend({
   pollSeconds: z.number().int().min(60).max(3600).default(60),

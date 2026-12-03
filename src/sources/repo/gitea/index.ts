@@ -1,24 +1,24 @@
 /** Gitea polling round: notifications, new issues/PRs/comments, open ticket PRs, and commit status CI checks. */
-import { threadKey } from '../core/index.ts'
-import { KV } from '../kv.ts'
-import { sameName } from '../infra/text.ts'
+import { threadKey } from '../../../core/index.ts'
+import { KV } from '../../../kv.ts'
+import { sameName } from '../../../infra/text.ts'
 import {
   getGiteaIssue,
   listGiteaIssueComments,
   listGiteaNotifications,
-} from './gitea-client.ts'
-import { pullGiteaChecks } from './gitea-read.ts'
-import { observePull, pullsOf, readPull } from './github-pull.ts'
-import { nameRepoThread, reconcilePullCi } from './repo-common.ts'
+} from './client.ts'
+import { pullGiteaChecks } from './read.ts'
+import { observePull, pullsOf, readPull } from '../github/pull.ts'
+import { nameRepoThread, reconcilePullCi } from '../common.ts'
 import {
   commentTrigger,
   issueTrigger,
   pullTrigger,
   SOURCE,
-} from './github-trigger.ts'
-import type { RepositoryConfig } from './repository.ts'
-import type { SourceContext } from './host.ts'
-import { cursorAt, POLL_HORIZON_MS } from './poll.ts'
+} from '../github/trigger.ts'
+import type { RepositoryConfig } from '../index.ts'
+import type { SourceContext } from '../../host.ts'
+import { cursorAt, POLL_HORIZON_MS } from '../../poll.ts'
 
 /** Executes one Gitea polling round and returns the next poll interval in seconds. */
 export async function pollGiteaRound(ctx: SourceContext, signal?: AbortSignal): Promise<number> {

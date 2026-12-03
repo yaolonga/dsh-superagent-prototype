@@ -1,7 +1,7 @@
 /** Gitea pull request reader returning the normalized `Pull` shape used by `github-pull.ts`. */
-import { getGiteaPull } from './gitea-client.ts'
-import type { Pull } from './github-pull.ts'
-import type { SourceContext } from './host.ts'
+import { getGiteaPull } from './client.ts'
+import type { Pull } from '../github/pull.ts'
+import type { SourceContext } from '../../host.ts'
 
 export async function readGiteaPull(ctx: SourceContext, number: number): Promise<Pull> {
   const gitea = ctx.deployment.gitea

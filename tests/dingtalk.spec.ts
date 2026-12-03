@@ -1,9 +1,29 @@
 import { beforeEach, describe, expect, it } from 'vitest'
-import { clearDingTalkTokenCache, openDingTalkStream, sendDingTalkMessage, streamAck } from '../src/sources/dingtalk-client.ts'
-import { DingTalkConfigSchema, dingtalkKind, dingtalkTrigger, dingtalkTriggerId } from '../src/sources/dingtalk.ts'
+import {
+  clearDingTalkTokenCache,
+  downloadDingTalkFile,
+  openDingTalkStream,
+  sendDingTalkMessage,
+  streamAck,
+} from '../src/sources/dingtalk-client.ts'
+import {
+  clearDingTalkHistory,
+  DingTalkConfigSchema,
+  dingtalkImageKeys,
+  dingtalkKind,
+  dingtalkRead,
+  dingtalkRef,
+  dingtalkTrigger,
+  dingtalkTriggerId,
+  readDingTalkAdmissionImage,
+  recordDingTalkTrigger,
+} from '../src/sources/dingtalk.ts'
 
 describe('DingTalk source', () => {
-  beforeEach(() => clearDingTalkTokenCache())
+  beforeEach(() => {
+    clearDingTalkTokenCache()
+    clearDingTalkHistory()
+  })
 
   it('translates group mentions, quoted replies, and DMs into domain Triggers', () => {
     const groupMsg = dingtalkTrigger({
@@ -110,5 +130,127 @@ describe('DingTalk source', () => {
     }, { clientId: '', clientSecret: '' }, fakeFetch)
     expect(webhookOut).toBe('sent')
     expect(calls.some(c => c.url.endsWith('/groupMessages/send'))).toBe(true)
+  })
+
+  it('extracts picture and richText image downloadCodes, downloads PNGs, and saves attachments', async () => {
+    const picTrigger = dingtalkTrigger({
+      msgId: 'm_pic',
+      conversationId: 'cid1',
+      conversationType: '2',
+      senderStaffId: 'staff_alice',
+      msgtype: 'picture',
+      content: { downloadCode: 'dl_code_1' },
+    })!
+    expect(picTrigger.text).toBe('[dingtalk-image:dl_code_1]')
+    expect(dingtalkImageKeys(picTrigger.text)).toEqual(['dl_code_1'])
+
+    const richTrigger = dingtalkTrigger({
+      msgId: 'm_rich',
+      conversationId: 'cid1',
+      conversationType: '2',
+      senderStaffId: 'staff_alice',
+      msgtype: 'richText',
+      content: {
+        richText: [
+          { text: 'Check this screenshot' },
+          { type: 'picture', downloadCode: 'dl_code_2' },
+        ],
+      },
+    })!
+    expect(richTrigger.text).toBe('Check this screenshot [dingtalk-image:dl_code_2]')
+    expect(dingtalkImageKeys(richTrigger.text)).toEqual(['dl_code_2'])
+
+    const pngHeader = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00])
+    const fakeFetch: typeof fetch = async (input) => {
+      const url = String(input)
+      if (url.endsWith('/oauth2/accessToken')) return new Response(JSON.stringify({ accessToken: 'tok1', expireIn: 7200 }), { status: 200 })
+      if (url.endsWith('/robot/messageFiles/download')) return new Response(JSON.stringify({ downloadUrl: 'https://files.example/img' }), { status: 200 })
+      if (url === 'https://files.example/img') return new Response(pngHeader, { status: 200 })
+      return new Response('err', { status: 500 })
+    }
+
+    const downloaded = await downloadDingTalkFile('app1', 'sec1', 'dl_code_2', fakeFetch)
+    expect(downloaded.data).toEqual(pngHeader)
+
+    const saved: unknown[] = []
+    const fakeAgent = {
+      options: { provider: 'deepseek', model: 'deepseek-chat' },
+      session: { requestHeader: () => undefined },
+      ctx: {
+        get: (name: string) => {
+          if (name === 'attachments') {
+            return {
+              imageLimits: { maxImageBytes: 1024 * 1024, maxMessageImageBytes: 1024 * 1024 },
+              saveImage: async (img: unknown) => {
+                saved.push(img)
+                return { id: 'att_1', mediaType: 'image/png' }
+              },
+            }
+          }
+          if (name === 'llm') {
+            return { resolveModelInfo: async () => ({ inputModalities: ['text', 'image'] }) }
+          }
+          return undefined
+        },
+      },
+    } as never
+
+    const result = await readDingTalkAdmissionImage(
+      fakeAgent,
+      { clientId: 'app1', clientSecret: 'sec1' },
+      'm_rich',
+      richTrigger.text,
+      'dl_code_2',
+      new AbortController().signal,
+      fakeFetch,
+    )
+    expect(result).toMatchObject({ source_message_id: 'm_rich', image_key: 'dl_code_2', image: { id: 'att_1' } })
+    expect(saved).toHaveLength(1)
+  })
+
+  it('reads retained local chat context (thread, parent, root, around) and replySummary fallback', () => {
+    const t1 = dingtalkTrigger({
+      msgId: 'm10',
+      conversationId: 'cidCtx',
+      conversationType: '2',
+      conversationTitle: '研发群',
+      senderStaffId: 'u1',
+      senderNick: 'Alice',
+      text: { content: 'API returns 500' },
+      createAt: Date.parse('2026-12-03T01:00:00Z'),
+    })!
+    const t2 = dingtalkTrigger({
+      msgId: 'm11',
+      conversationId: 'cidCtx',
+      conversationType: '2',
+      senderStaffId: 'u2',
+      senderNick: 'Bob',
+      isInAtList: true,
+      text: { content: '@bot please check' },
+      repliedMsg: { msgId: 'm10' },
+      createAt: Date.parse('2026-12-03T01:01:00Z'),
+    })!
+    recordDingTalkTrigger(t1)
+    recordDingTalkTrigger(t2)
+
+    const ref2 = dingtalkRef(t2)!
+    const parentRes = dingtalkRead(ref2, `dingtalk/${t2.id}/parent`, 20, t2)
+    expect('message' in parentRes && parentRes.message).toMatchObject({ id: 'm10', from: 'Alice', text: 'API returns 500' })
+
+    const threadRes = dingtalkRead(ref2, `dingtalk/${t2.id}/thread`, 20, t2)
+    expect('messages' in threadRes && threadRes.messages.map(m => m.id)).toEqual(['m10', 'm11'])
+
+    const orphanReply = dingtalkTrigger({
+      msgId: 'm12',
+      conversationId: 'cidOtherCtx',
+      conversationType: '2',
+      senderStaffId: 'u3',
+      text: { content: 'see quoted' },
+      repliedMsg: { msgId: 'm_old', senderNick: 'Carol', text: { content: 'old message body' } },
+      createAt: Date.parse('2026-12-03T01:02:00Z'),
+    })!
+    const refOrphan = dingtalkRef(orphanReply)!
+    const fallbackParent = dingtalkRead(refOrphan, `dingtalk/${orphanReply.id}/parent`, 20, orphanReply)
+    expect('message' in fallbackParent && fallbackParent.message?.text).toBe('Carol: old message body')
   })
 })

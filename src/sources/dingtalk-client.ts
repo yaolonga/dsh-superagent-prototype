@@ -3,20 +3,48 @@
  * Uses Node.js built-in `fetch` and `WebSocket` so no external SDK dependency is required.
  */
 import type { OutboundMessage } from '../core/index.ts'
+import { checkedImText } from '../infra/text.ts'
+
+export interface DingTalkRichTextPart {
+  text?: string
+  downloadCode?: string
+  type?: string
+}
+
+export interface DingTalkMessageContent {
+  downloadCode?: string
+  pictureDownloadCode?: string
+  fileName?: string
+  richText?: DingTalkRichTextPart[]
+  text?: string
+}
+
+export interface DingTalkRepliedMessage {
+  msgId?: string
+  senderId?: string
+  senderStaffId?: string
+  senderNick?: string
+  msgtype?: string
+  createAt?: number
+  content?: DingTalkMessageContent | string
+  text?: { content?: string }
+}
 
 export interface DingTalkBotMessage {
   msgId: string
   conversationId: string
   conversationType: '1' | '2' | string
+  conversationTitle?: string
   senderId?: string
   senderStaffId?: string
   senderNick?: string
   isInAtList?: boolean
   msgtype?: string
   text?: { content?: string }
+  content?: DingTalkMessageContent
   createAt?: number
   sessionWebhook?: string
-  repliedMsg?: { msgId?: string }
+  repliedMsg?: DingTalkRepliedMessage
 }
 
 export interface StreamFrame {
@@ -87,6 +115,29 @@ export async function openDingTalkStream(
   return { endpoint: body.endpoint, ticket: body.ticket }
 }
 
+/** Downloads a message file or image from DingTalk using a Stream `downloadCode`. */
+export async function downloadDingTalkFile(
+  clientId: string,
+  clientSecret: string,
+  downloadCode: string,
+  fetchImpl: FetchLike = fetch,
+): Promise<{ data: Buffer; contentType?: string }> {
+  const token = await getDingTalkToken(clientId, clientSecret, fetchImpl)
+  const metaRes = await fetchImpl('https://api.dingtalk.com/v1.0/robot/messageFiles/download', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-acs-dingtalk-access-token': token },
+    body: JSON.stringify({ downloadCode, robotCode: clientId }),
+  })
+  if (!metaRes.ok) throw new Error(`DingTalk messageFiles download HTTP ${metaRes.status}: ${await metaRes.text()}`)
+  const meta = await metaRes.json() as { downloadUrl?: string }
+  if (!meta.downloadUrl) throw new Error('DingTalk messageFiles download response missing downloadUrl')
+  const fileRes = await fetchImpl(meta.downloadUrl)
+  if (!fileRes.ok) throw new Error(`DingTalk file fetch HTTP ${fileRes.status}`)
+  const data = Buffer.from(await fileRes.arrayBuffer())
+  const contentType = fileRes.headers.get('content-type') ?? undefined
+  return { data, ...(contentType ? { contentType } : {}) }
+}
+
 /** Sends a markdown reply to a DingTalk group chat or 1:1 DM via OpenAPI (with SessionWebhook fallback). */
 export async function sendDingTalkMessage(
   message: OutboundMessage,
@@ -94,7 +145,8 @@ export async function sendDingTalkMessage(
   fetchImpl: FetchLike = fetch,
 ): Promise<'sent' | 'gone'> {
   const { conversationId, conversationType, senderId, sessionWebhook } = message.channel.address
-  const title = message.text.split('\n')[0]?.slice(0, 40) || 'Superagent'
+  const text = checkedImText(message.text)
+  const title = text.split('\n')[0]?.slice(0, 40) || 'Superagent'
 
   if (config.clientId && config.clientSecret && conversationId) {
     const token = await getDingTalkToken(config.clientId, config.clientSecret, fetchImpl)
@@ -103,8 +155,8 @@ export async function sendDingTalkMessage(
       ? 'https://api.dingtalk.com/v1.0/robot/oToMessages/batchSend'
       : 'https://api.dingtalk.com/v1.0/robot/groupMessages/send'
     const payload = isDm
-      ? { robotCode: config.clientId, userIds: [senderId], msgKey: 'sampleMarkdown', msgParam: JSON.stringify({ title, text: message.text }) }
-      : { robotCode: config.clientId, openConversationId: conversationId, msgKey: 'sampleMarkdown', msgParam: JSON.stringify({ title, text: message.text }) }
+      ? { robotCode: config.clientId, userIds: [senderId], msgKey: 'sampleMarkdown', msgParam: JSON.stringify({ title, text }) }
+      : { robotCode: config.clientId, openConversationId: conversationId, msgKey: 'sampleMarkdown', msgParam: JSON.stringify({ title, text }) }
     const res = await fetchImpl(url, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-acs-dingtalk-access-token': token },
@@ -121,7 +173,7 @@ export async function sendDingTalkMessage(
     const res = await fetchImpl(sessionWebhook, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ msgtype: 'markdown', markdown: { title, text: message.text } }),
+      body: JSON.stringify({ msgtype: 'markdown', markdown: { title, text } }),
     })
     if (res.ok) return 'sent'
     if (res.status === 404 || res.status === 410) return 'gone'

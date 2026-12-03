@@ -1,25 +1,36 @@
-/** DingTalk source kind definition, Stream event consumer, and Cordis plugin entry. */
+/** DingTalk source kind definition, policy synchronization, and Cordis plugin entry. */
 import type { Context } from '@deepseek-ai/cordis'
-import { setTimeout as delay } from 'node:timers/promises'
 import { z } from 'zod'
-import { key, threadKey, type Trigger } from '../core/index.ts'
+import { dingtalkLink, sendDingTalk } from './dingtalk-channel.ts'
+import { runDingTalk } from './dingtalk-loops.ts'
+import { activeCredentials, dingtalkThreadContext } from './dingtalk-read.ts'
 import {
-  openDingTalkStream,
-  sendDingTalkMessage,
-  streamAck,
-  type DingTalkBotMessage,
-  type StreamFrame,
-} from './dingtalk-client.ts'
-import { sourceContext, type SourceContext } from './host.ts'
+  SOURCE,
+  dingtalkParent,
+  dingtalkRef,
+  dingtalkThreadId,
+  dingtalkTrigger,
+  dingtalkTriggerId,
+} from './dingtalk-trigger.ts'
+import { sourceContext } from './host.ts'
 import type { SourceKind } from './kind.ts'
 
-export const SOURCE = 'dingtalk'
-export const dingtalkTriggerId = (msgId: string): string => key(SOURCE, 'msg', msgId)
-export const dingtalkThreadId = (conversationId: string, rootId: string): string => `${conversationId}:${rootId}`
+export {
+  SOURCE,
+  dingtalkParent,
+  dingtalkRef,
+  dingtalkThreadId,
+  dingtalkTrigger,
+  dingtalkTriggerId,
+} from './dingtalk-trigger.ts'
+export { consumerRetry, runDingTalk } from './dingtalk-loops.ts'
+export { dingtalkImageKeys, readDingTalkAdmissionImage } from './dingtalk-image.ts'
+export { clearDingTalkHistory, dingtalkRead, dingtalkReferences, recordDingTalkTrigger } from './dingtalk-read.ts'
 
 export const DingTalkConfigSchema = z.object({
   clientId: z.string().trim().default(''),
   clientSecret: z.string().trim().default(''),
+  readPageSize: z.number().int().min(1).max(50).default(20),
   chats: z.array(z.object({
     chatId: z.string().trim().min(1),
     name: z.string().trim().max(60).optional(),
@@ -31,55 +42,12 @@ export const DingTalkConfigSchema = z.object({
 
 export type DingTalkConfig = z.infer<typeof DingTalkConfigSchema>
 
-/** Translates a DingTalk Stream bot message payload into a domain `Trigger`. */
-export function dingtalkTrigger(msg: DingTalkBotMessage): Trigger | undefined {
-  if (!msg.msgId || !msg.conversationId) return undefined
-  const actorId = msg.senderStaffId || msg.senderId || ''
-  if (!actorId) return undefined
-  const direct = msg.conversationType === '1'
-  const rootId = msg.repliedMsg?.msgId || msg.msgId
-  const threadId = dingtalkThreadId(msg.conversationId, rootId)
-  const addressed = direct ? 'direct' as const : msg.isInAtList ? 'mention' as const : undefined
-  const text = (msg.text?.content ?? '').trim()
-  if (!text) return undefined
-  const at = typeof msg.createAt === 'number' ? new Date(msg.createAt).toISOString() : new Date().toISOString()
-
-  return {
-    id: dingtalkTriggerId(msg.msgId),
-    source: SOURCE,
-    threads: [{ source: SOURCE, id: threadId }],
-    actor: { source: SOURCE, id: actorId },
-    human: true,
-    ...(addressed ? { addressed } : {}),
-    at,
-    text,
-    channel: {
-      source: SOURCE,
-      thread: threadKey({ source: SOURCE, id: threadId }),
-      address: {
-        conversationId: msg.conversationId,
-        conversationType: String(msg.conversationType ?? '2'),
-        senderId: actorId,
-        msgId: msg.msgId,
-        ...(msg.sessionWebhook ? { sessionWebhook: msg.sessionWebhook } : {}),
-      },
-    },
-    meta: {
-      chatId: msg.conversationId,
-      messageId: msg.msgId,
-      direct,
-      mentioned: !!msg.isInAtList,
-      ...(msg.repliedMsg?.msgId ? { parentId: msg.repliedMsg.msgId } : {}),
-    },
-  }
-}
-
 export const dingtalkKind: SourceKind<DingTalkConfig> = {
   kind: SOURCE,
   title: { zh: '钉钉', en: 'DingTalk' },
   description: {
-    zh: '通过钉钉 Stream 长连接接收群聊与私聊消息，并在原会话回复结果。',
-    en: 'Receives group and direct messages via DingTalk Stream and replies in the originating conversation.',
+    zh: '通过钉钉 Stream 长连接接收群聊与私聊消息（含文本、图片与回复上下文），并在原会话回复结果。',
+    en: 'Receives group and direct messages (text, images, and reply context) via DingTalk Stream and replies in the originating conversation.',
   },
   schema: DingTalkConfigSchema,
   fields: [
@@ -99,9 +67,14 @@ export const dingtalkKind: SourceKind<DingTalkConfig> = {
       key: 'chats',
       type: 'rows',
       label: { zh: '接收的群', en: 'Chats' },
-      hint: { zh: '“仅 @”只接收 @ 机器人的消息；“全部消息”还会接收其他消息供策略评估。', en: '"@ only" receives mentions; "All" also receives unaddressed messages.' },
+      hint: { zh: '“仅 @”只接收 @ 机器人的消息；“全部消息”还会接收其他消息供策略评估与上下文保留。', en: '"@ only" receives mentions; "All" also receives unaddressed messages for evaluation and context.' },
       columns: [
-        { key: 'chatId', type: 'text', label: { zh: 'openConversationId', en: 'openConversationId' } },
+        {
+          key: 'chatId',
+          type: 'text',
+          label: { zh: '群', en: 'Chat' },
+          choose: { zh: '选择已记录的群', en: 'Choose a known chat' },
+        },
         {
           key: 'listen',
           type: 'select',
@@ -120,6 +93,15 @@ export const dingtalkKind: SourceKind<DingTalkConfig> = {
       options: [{ value: 'none', label: { zh: '不接收', en: 'Not received' } }, { value: 'mentions', label: { zh: '仅 @', en: '@ only' } }],
     },
     { key: 'directMessages', type: 'switch', label: { zh: '接收私聊', en: 'Direct messages' } },
+    {
+      key: 'readPageSize',
+      type: 'number',
+      advanced: true,
+      min: 1,
+      max: 50,
+      label: { zh: '每页消息数', en: 'Messages per page' },
+      hint: { zh: '智能体读取钉钉话题和会话历史时，每页的消息数。', en: 'Messages per page when agents read DingTalk Threads and chat history.' },
+    },
   ],
   health: ['dingtalk'],
   scope({ meta }, config) {
@@ -137,15 +119,12 @@ export const dingtalkKind: SourceKind<DingTalkConfig> = {
   channel: {
     allowed: (address, config) =>
       dingtalkKind.scope!({ meta: { chatId: address.conversationId ?? '', direct: address.conversationType === '1' } }, config).listened,
-    send: async (_host, message) => {
-      throw new Error(`DingTalk send requires instance config for ${message.id}`)
-    },
-    link: address => ({
-      url: '',
-      label: { zh: address.conversationType === '1' ? '钉钉私聊' : '钉钉群聊', en: address.conversationType === '1' ? 'DingTalk DM' : 'DingTalk chat' },
-    }),
+    send: (_host, message) => sendDingTalk(message, activeCredentials()),
+    link: address => dingtalkLink(address),
   },
-  repliesTo: trigger => typeof trigger.meta.parentId === 'string' ? dingtalkTriggerId(trigger.meta.parentId) : undefined,
+  threadContext: dingtalkThreadContext,
+  find: query => ({ threads: [], terms: [...new Set(query.match(/msg[A-Za-z0-9_+/=-]{6,}/g) ?? [])] }),
+  repliesTo: trigger => dingtalkParent(trigger),
   policy: {
     unnamed: { person: { zh: '钉钉用户', en: 'DingTalk user' }, bot: { zh: '钉钉机器人', en: 'DingTalk bot' } },
     schema: z.object({
@@ -194,77 +173,14 @@ export const dingtalkKind: SourceKind<DingTalkConfig> = {
   },
   environment: {
     variables: [
+      { key: 'DSH_SUPERAGENT_DINGTALK_BOT', description: { zh: '钉钉机器人 Client ID', en: 'DingTalk bot Client ID' } },
       { key: 'DSH_SUPERAGENT_DINGTALK_CHAT', description: { zh: '接下工单的钉钉会话 ID；不是从钉钉来时为空', en: 'DingTalk conversationId that started the ticket' } },
     ],
     values: ({ trigger }) => ({
+      DSH_SUPERAGENT_DINGTALK_BOT: activeCredentials().clientId,
       DSH_SUPERAGENT_DINGTALK_CHAT: trigger?.source === SOURCE ? String(trigger.meta.chatId ?? '') : '',
     }),
   },
-}
-
-// Wire instance-configured DingTalk sender into channel.send by binding through SourceContext in apply().
-let activeConfig: DingTalkConfig = DingTalkConfigSchema.parse({})
-dingtalkKind.channel!.send = (_host, message) => sendDingTalkMessage(message, activeConfig)
-
-/** Connects to DingTalk Stream WebSocket and relays incoming bot messages to `ctx.receive`. */
-export async function runDingTalk(ctx: SourceContext, signal: AbortSignal): Promise<void> {
-  await ctx.ready
-  let backoffMs = 5_000
-  while (!signal.aborted) {
-    const config = ctx.config<DingTalkConfig>(SOURCE)
-    activeConfig = config ?? DingTalkConfigSchema.parse({})
-    if (!config || !config.clientId || !config.clientSecret) {
-      ctx.report('dingtalk', { state: 'ready', detail: 'DingTalk source idle (Client ID / Secret not configured)' })
-      await delay(5_000, undefined, { signal }).catch(() => {})
-      continue
-    }
-    try {
-      const { endpoint, ticket } = await openDingTalkStream(config.clientId, config.clientSecret)
-      const ws = new WebSocket(`${endpoint}?ticket=${encodeURIComponent(ticket)}`)
-      await new Promise<void>((resolve, reject) => {
-        const onAbort = () => { ws.close(); resolve() }
-        signal.addEventListener('abort', onAbort, { once: true })
-        ws.addEventListener('open', () => {
-          backoffMs = 5_000
-          ctx.report('dingtalk', { state: 'ready', detail: 'DingTalk Stream connected' })
-        })
-        ws.addEventListener('message', event => {
-          try {
-            const frame = JSON.parse(String(event.data)) as StreamFrame
-            if (frame.type === 'SYSTEM' && frame.headers.topic === 'ping') {
-              ws.send(streamAck(frame.headers.messageId, frame.data))
-              return
-            }
-            if (frame.type === 'SYSTEM' && frame.headers.topic === 'disconnect') {
-              ws.close()
-              return
-            }
-            if (frame.type === 'CALLBACK' && frame.headers.topic === '/v1.0/im/bot/messages/get') {
-              ws.send(streamAck(frame.headers.messageId, { response: null }))
-              const msg = JSON.parse(frame.data) as DingTalkBotMessage
-              const trigger = dingtalkTrigger(msg)
-              if (trigger) ctx.receive(trigger)
-            }
-          } catch {
-            // Ignore malformed frames so one bad message does not drop the Stream connection.
-          }
-        })
-        ws.addEventListener('close', () => {
-          signal.removeEventListener('abort', onAbort)
-          resolve()
-        })
-        ws.addEventListener('error', () => {
-          signal.removeEventListener('abort', onAbort)
-          reject(new Error('DingTalk WebSocket error'))
-        })
-      })
-    } catch (error) {
-      if (signal.aborted) break
-      ctx.report('dingtalk', { state: 'error', detail: `DingTalk Stream error: ${error instanceof Error ? error.message : String(error)}` })
-      await delay(backoffMs, undefined, { signal }).catch(() => {})
-      backoffMs = Math.min(backoffMs * 2, 60_000)
-    }
-  }
 }
 
 export const name = 'dsh-superagent-dingtalk'
@@ -273,7 +189,10 @@ export function apply(ctx: Context): void {
   ctx.effect(() => ctx.orchestrator.sources.register(dingtalkKind), 'dingtalk: source kind')
   ctx.effect(() => {
     const controller = new AbortController()
-    void runDingTalk(sourceContext(ctx.orchestrator, dingtalkKind), controller.signal)
-    return () => controller.abort()
+    const running = runDingTalk(sourceContext(ctx.orchestrator, dingtalkKind), controller.signal)
+    return async () => {
+      controller.abort()
+      await running
+    }
   }, 'dingtalk: stream')
 }

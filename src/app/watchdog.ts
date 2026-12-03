@@ -35,6 +35,20 @@ function ageMs(iso: string | undefined, nowMs: number): number {
   return Number.isFinite(parsed) ? Math.max(0, nowMs - parsed) : 0
 }
 
+function latestTime(...values: (string | undefined)[]): string | undefined {
+  let best: string | undefined
+  let bestMs = -Infinity
+  for (const value of values) {
+    if (!value) continue
+    const ms = Date.parse(value)
+    if (Number.isFinite(ms) && ms > bestMs) {
+      bestMs = ms
+      best = value
+    }
+  }
+  return best
+}
+
 /** Pure inspection of open tickets against Watchdog thresholds. */
 export function patrolFindings(
   tickets: readonly Ticket[],
@@ -46,24 +60,30 @@ export function patrolFindings(
     if (ticket.ended) continue
     const stage = ticketStage(ticket)
 
-    if (ticket.delivery && ageMs(ticket.delivery.at, nowMs) >= thresholds.deliveryFailingMs) {
-      findings.push({
-        key: `delivery_failing:${ticket.id}`,
-        ticketId: ticket.id,
-        kind: 'delivery_failing',
-        detail: `Input delivery failing for ${Math.round(ageMs(ticket.delivery.at, nowMs) / 60_000)}m: ${ticket.delivery.error}`,
-      })
-      continue
+    if (ticket.delivery) {
+      const deliveryAge = ageMs(ticket.delivery.since ?? ticket.delivery.at, nowMs)
+      if (deliveryAge >= thresholds.deliveryFailingMs) {
+        findings.push({
+          key: `delivery_failing:${ticket.id}`,
+          ticketId: ticket.id,
+          kind: 'delivery_failing',
+          detail: `Input delivery failing for ${Math.round(deliveryAge / 60_000)}m: ${ticket.delivery.error}`,
+        })
+        continue
+      }
     }
 
-    if (ticket.attention && ageMs(ticket.updatedAt, nowMs) >= thresholds.attentionOverdueMs) {
-      findings.push({
-        key: `attention_overdue:${ticket.id}:${ticket.attention.id}`,
-        ticketId: ticket.id,
-        kind: 'attention_overdue',
-        detail: `Attention question unanswered for ${Math.round(ageMs(ticket.updatedAt, nowMs) / 60_000)}m`,
-      })
-      continue
+    if (ticket.attention) {
+      const attentionAge = ageMs(ticket.attention.at ?? ticket.updatedAt, nowMs)
+      if (attentionAge >= thresholds.attentionOverdueMs) {
+        findings.push({
+          key: `attention_overdue:${ticket.id}:${ticket.attention.id}`,
+          ticketId: ticket.id,
+          kind: 'attention_overdue',
+          detail: `Attention question unanswered for ${Math.round(attentionAge / 60_000)}m`,
+        })
+        continue
+      }
     }
 
     if (ticket.review?.state === 'pending' && ageMs(ticket.review.at, nowMs) >= thresholds.reviewOverdueMs) {
@@ -76,9 +96,14 @@ export function patrolFindings(
       continue
     }
 
-    if (stage.stage === 'working' && stage.action !== 'queued' && ticket.review?.state !== 'pending') {
-      const assignment = latestAssignment(ticket)
-      const since = assignment?.report?.at ?? assignment?.deliveredAt ?? assignment?.startedAt ?? ticket.updatedAt
+    const assignment = latestAssignment(ticket)
+    const waitingWoken = stage.stage === 'idle'
+      && assignment?.state === 'running'
+      && !!assignment.deliveredAt
+      && (!assignment.report || Date.parse(assignment.deliveredAt) > Date.parse(assignment.report.at))
+    const activeWorking = stage.stage === 'working' && stage.action !== 'queued'
+    if ((activeWorking || waitingWoken) && ticket.review?.state !== 'pending') {
+      const since = latestTime(assignment?.report?.at, assignment?.deliveredAt) ?? assignment?.startedAt ?? ticket.updatedAt
       const elapsed = ageMs(since, nowMs)
       if (elapsed >= thresholds.stalledMs) {
         findings.push({

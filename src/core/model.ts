@@ -272,7 +272,7 @@ export type TicketEndBy = 'executor' | 'human'
 /** How a ticket ended: with its result, with its pull request merged or closed unmerged, with nothing to do, or stopped by a person. */
 export type TicketOutcome = 'completed' | 'merged' | 'closed' | 'dropped' | 'stopped'
 /** A question for a person; `triggerId` is the human message that raised it, whose conversation it goes back to. */
-export interface Attention { id: string; question: string; triggerId?: string }
+export interface Attention { id: string; question: string; triggerId?: string; at?: string }
 /** Orchestrator review gate record for a worker's `ready` report. */
 export interface TicketReview { state: 'pending' | 'approved' | 'rejected'; at: string; note?: string }
 /** Ticket aggregate: an authorized work item with its assignments, channels, thread bindings, and inputs. */
@@ -309,8 +309,8 @@ export interface Ticket {
   origin: { triggerId: string; triggerIds: string[] }
   /** What its Executor chose: its short name, directory and assignment text. */
   execution?: Execution
-  /** The latest failed delivery of an Input to its worker, until a delivery succeeds. */
-  delivery?: { error: string; at: string }
+  /** The latest failed delivery of an Input to its worker (with `since` tracking the start of consecutive failures), until a delivery succeeds. */
+  delivery?: { error: string; at: string; since?: string }
 }
 /**
  * A Thread a ticket follows, by its key: `own` when the ticket opened it, such as its own pull request, and when and how it

@@ -108,4 +108,52 @@ describe('Watchdog', () => {
     expect(disabled.tick()).toEqual([])
     expect(relays).toHaveLength(2)
   })
+
+  it('tracks delivery since, waiting-woken workers, woken blocked/failed grace, and attention created time', () => {
+    const nowMs = BASE + 3 * 60 * 60_000
+    const recentIso = new Date(nowMs - 2 * 60_000).toISOString()
+    const oldIso = iso(0)
+
+    const tickets: Ticket[] = [
+      // Delivery failed repeatedly: `at` is recent, `since` is old -> must report delivery_failing.
+      makeTicket('delivery-retried', {
+        delivery: { error: 'ECONNREFUSED', at: recentIso, since: oldIso },
+      }),
+      // Waiting report, then new input delivered long ago -> woken worker stalled -> must report stalled_worker.
+      makeTicket('waiting-woken', {
+        assignments: [{
+          id: 'a1',
+          state: 'running',
+          createdAt: oldIso,
+          startedAt: oldIso,
+          deliveredAt: iso(10 * 60_000),
+          report: { state: 'waiting', summary: 'need info', at: oldIso },
+        }],
+      }),
+      // Blocked report was old, human just delivered new input -> must NOT immediately false-alarm stalled_worker.
+      makeTicket('blocked-woken-fresh', {
+        assignments: [{
+          id: 'a1',
+          state: 'running',
+          createdAt: oldIso,
+          startedAt: oldIso,
+          deliveredAt: recentIso,
+          report: { state: 'blocked', summary: 'blocked earlier', at: oldIso },
+        }],
+        inputs: [{ id: 'in1', kind: 'trigger', triggerId: 't_human', at: recentIso, note: 'follow up' }],
+      }),
+      // Attention created long ago, updatedAt bumped recently -> must still report attention_overdue.
+      makeTicket('attention-bumped', {
+        attention: { id: 'att1', question: 'Which env?', at: oldIso },
+        updatedAt: recentIso,
+      }),
+    ]
+
+    const findings = patrolFindings(tickets, nowMs, DEFAULT_THRESHOLDS)
+    expect(findings.map(f => [f.ticketId, f.kind])).toEqual([
+      ['delivery-retried', 'delivery_failing'],
+      ['waiting-woken', 'stalled_worker'],
+      ['attention-bumped', 'attention_overdue'],
+    ])
+  })
 })

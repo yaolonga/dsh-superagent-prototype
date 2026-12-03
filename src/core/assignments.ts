@@ -72,7 +72,9 @@ export class Assignments extends EnginePart {
   deliveryFailed(ticketId: string, assignmentId: string, error: string): void {
     const ticket = this.running(ticketId, assignmentId)
     if (!ticket) return
-    ticket.delivery = { error: error.slice(0, 300), at: this.now() }
+    const at = this.now()
+    const since = ticket.delivery?.since ?? ticket.delivery?.at ?? at
+    ticket.delivery = { error: error.slice(0, 300), at, since }
     this.repo.tickets.save(ticket)
   }
   /**
@@ -112,7 +114,7 @@ export class Assignments extends EnginePart {
     if (assignment.state === 'ended') throw new UserError('assignmentEnded')
     const at = this.now()
     const previous = ticket.attention
-    const ask = (question: string) => ({ id: key('attention', ticketId, question, at), question, ...(report.askedBy ? { triggerId: report.askedBy } : {}) })
+    const ask = (question: string) => ({ id: key('attention', ticketId, question, at), question, at, ...(report.askedBy ? { triggerId: report.askedBy } : {}) })
     const asked = report.question && report.question !== previous?.question ? ask(report.question) : previous
     const attention = report.question === null || report.state === 'ready' ? undefined : asked
     if (attention) ticket.attention = attention

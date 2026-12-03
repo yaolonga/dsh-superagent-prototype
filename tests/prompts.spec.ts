@@ -75,6 +75,12 @@ it('leaves the UI before-and-after evidence to the delivery requirements, which 
   for (const role of ['orchestrator', 'worker'] as const) expect(composePrompt(config, role)).not.toContain('Before and After visual evidence')
 })
 
+it('keeps shared worker delivery rules provider-neutral and separates message source from repository provider', () => {
+  const prompt = composePrompt(defaultPrompts(), 'worker')
+  expect(prompt).toContain('message source and repository provider can differ')
+  expect(prompt).not.toMatch(/\bgh\s+(?:api|pr)\b|users\.noreply\.github\.com|DSH_SUPERAGENT_GITHUB_ACCOUNT/)
+})
+
 it.each(['orchestrator', 'worker'] as const)('ends the %s prompt with the fixed handoff rules and the execution environment, and the main Session\'s with its Policy', role => {
   withStore(store => {
     const prompts = promptsOf(store)
@@ -112,14 +118,31 @@ it('lists a ticket\'s execution environment in its prompt, and says setup is inc
   })
 })
 
-it('registers the built-in Source skills, Feishu only with a Feishu bot, before the team skills', () => {
+it('registers every enabled Source skill with its bundled body, before team skills', () => {
   withStore(store => {
+    const prompts = promptsOf(store)
     const config = { ...defaultPrompts(), skills: { release: 'Tag releases.' } }
-    const skills = promptsOf(store).skills(config)
+    const skills = prompts.skills(config)
     expect(skills.map(([name]) => name)).toEqual(['feishu', 'github', 'release'])
     expect(skills[1]![1]).toContain('## CLI usage')
     expect(skills[2]![1]).toBe('Tag releases.')
+    expect(skills[0]![1].length).toBeGreaterThan(0)
+    expect(skills[1]![1].length).toBeGreaterThan(0)
     expect(new Prompts(store, () => 100000, variables, () => false).skills(config).map(([name]) => name)).toEqual(['github', 'release'])
+    const allSources = new Prompts(store, () => 100000, variables, () => true, () => true, () => true)
+    const bundled = allSources.skills(config)
+    expect(bundled.map(([name]) => name)).toEqual(['feishu', 'dingtalk', 'gitea', 'release'])
+    for (const name of ['feishu', 'dingtalk', 'gitea']) expect(bundled.find(([skill]) => skill === name)![1].length).toBeGreaterThan(0)
+    const edited = prompts.validate({ ...config, overrides: {
+      'skill/feishu': { text: 'Feishu override.' },
+      'skill/dingtalk': { text: 'DingTalk override.' }, 'skill/gitea': { text: 'Gitea override.' },
+      'skill/github': { text: 'GitHub override.' },
+    } })
+    const overridden = new Map(allSources.skills(edited))
+    expect(overridden.get('feishu')).toBe('Feishu override.')
+    expect(overridden.get('dingtalk')).toBe('DingTalk override.')
+    expect(overridden.get('gitea')).toBe('Gitea override.')
+    expect(new Prompts(store, () => 100000, variables, () => true).skills(edited).find(([name]) => name === 'github')![1]).toBe('GitHub override.')
   })
 })
 

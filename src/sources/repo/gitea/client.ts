@@ -2,6 +2,8 @@
 import { normalizeForgeBaseUrl } from '../provider.ts'
 
 export type FetchLike = typeof fetch
+/** Maximum duration of one Gitea request. Callers may still cancel sooner with `signal`. */
+export const GITEA_TIMEOUT_MS = 30_000
 
 export interface GiteaUser {
   id: number
@@ -86,6 +88,7 @@ async function giteaRequest<T>(
   path: string,
   init: RequestInit = {},
   fetchImpl: FetchLike = fetch,
+  signal?: AbortSignal,
 ): Promise<T> {
   const origin = normalizeForgeBaseUrl(baseUrl)
   if (!origin) throw new Error('Gitea baseUrl is not configured')
@@ -93,7 +96,8 @@ async function giteaRequest<T>(
   const headers = new Headers(init.headers)
   headers.set('Authorization', `token ${token}`)
   if (init.body && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json')
-  const res = await fetchImpl(url, { ...init, headers })
+  const requestSignal = signal ? AbortSignal.any([signal, AbortSignal.timeout(GITEA_TIMEOUT_MS)]) : AbortSignal.timeout(GITEA_TIMEOUT_MS)
+  const res = await fetchImpl(url, { ...init, headers, signal: requestSignal })
   if (!res.ok) {
     const detail = await res.text().catch(() => '')
     throw new Error(`Gitea API ${res.status} ${path}: ${detail.slice(0, 300)}`)
@@ -101,28 +105,31 @@ async function giteaRequest<T>(
   return res.json() as Promise<T>
 }
 
-export const getGiteaUser = (baseUrl: string, token: string, fetchImpl: FetchLike = fetch): Promise<GiteaUser> =>
-  giteaRequest<GiteaUser>(baseUrl, token, '/user', {}, fetchImpl)
+export const getGiteaUser = (baseUrl: string, token: string, fetchImpl: FetchLike = fetch, signal?: AbortSignal): Promise<GiteaUser> =>
+  giteaRequest<GiteaUser>(baseUrl, token, '/user', {}, fetchImpl, signal)
 
 export const getGiteaRepo = (
   baseUrl: string,
   token: string,
   repository: string,
   fetchImpl: FetchLike = fetch,
-): Promise<GiteaRepo> => giteaRequest<GiteaRepo>(baseUrl, token, `/repos/${repository}`, {}, fetchImpl)
+  signal?: AbortSignal,
+): Promise<GiteaRepo> => giteaRequest<GiteaRepo>(baseUrl, token, `/repos/${repository}`, {}, fetchImpl, signal)
 
 export async function listGiteaNotifications(
   baseUrl: string,
   token: string,
   since: string | undefined,
   fetchImpl: FetchLike = fetch,
+  signal?: AbortSignal,
 ): Promise<GiteaNotification[]> {
   const all: GiteaNotification[] = []
   const limit = 50
   for (let page = 1; ; page++) {
     const qs = new URLSearchParams({ all: 'true', limit: String(limit), page: String(page) })
     if (since) qs.set('since', since)
-    const batch = await giteaRequest<GiteaNotification[]>(baseUrl, token, `/notifications?${qs.toString()}`, {}, fetchImpl)
+    signal?.throwIfAborted()
+    const batch = await giteaRequest<GiteaNotification[]>(baseUrl, token, `/notifications?${qs.toString()}`, {}, fetchImpl, signal)
     all.push(...batch)
     if (batch.length < limit) break
   }
@@ -136,6 +143,7 @@ export async function listGiteaIssues(
   since: string | undefined,
   type?: 'issues' | 'pulls',
   fetchImpl: FetchLike = fetch,
+  signal?: AbortSignal,
 ): Promise<GiteaIssue[]> {
   const all: GiteaIssue[] = []
   const limit = 50
@@ -143,7 +151,8 @@ export async function listGiteaIssues(
     const qs = new URLSearchParams({ state: 'all', limit: String(limit), page: String(page) })
     if (since) qs.set('since', since)
     if (type) qs.set('type', type)
-    const batch = await giteaRequest<GiteaIssue[]>(baseUrl, token, `/repos/${repository}/issues?${qs.toString()}`, {}, fetchImpl)
+    signal?.throwIfAborted()
+    const batch = await giteaRequest<GiteaIssue[]>(baseUrl, token, `/repos/${repository}/issues?${qs.toString()}`, {}, fetchImpl, signal)
     all.push(...batch)
     if (batch.length < limit) break
   }
@@ -156,13 +165,15 @@ export async function listGiteaRepoComments(
   repository: string,
   since: string | undefined,
   fetchImpl: FetchLike = fetch,
+  signal?: AbortSignal,
 ): Promise<GiteaComment[]> {
   const all: GiteaComment[] = []
   const limit = 50
   for (let page = 1; ; page++) {
     const qs = new URLSearchParams({ limit: String(limit), page: String(page) })
     if (since) qs.set('since', since)
-    const batch = await giteaRequest<GiteaComment[]>(baseUrl, token, `/repos/${repository}/issues/comments?${qs.toString()}`, {}, fetchImpl)
+    signal?.throwIfAborted()
+    const batch = await giteaRequest<GiteaComment[]>(baseUrl, token, `/repos/${repository}/issues/comments?${qs.toString()}`, {}, fetchImpl, signal)
     all.push(...batch)
     if (batch.length < limit) break
   }
@@ -175,8 +186,9 @@ export const getGiteaBranchHead = (
   repository: string,
   branch: string,
   fetchImpl: FetchLike = fetch,
+  signal?: AbortSignal,
 ): Promise<{ commit?: { id?: string } }> =>
-  giteaRequest<{ commit?: { id?: string } }>(baseUrl, token, `/repos/${repository}/branches/${encodeURIComponent(branch)}`, {}, fetchImpl)
+  giteaRequest<{ commit?: { id?: string } }>(baseUrl, token, `/repos/${repository}/branches/${encodeURIComponent(branch)}`, {}, fetchImpl, signal)
 
 export interface GiteaContentEntry {
   name: string
@@ -191,13 +203,14 @@ export const getGiteaContents = (
   repository: string,
   filePath: string,
   fetchImpl: FetchLike = fetch,
+  signal?: AbortSignal,
 ): Promise<GiteaContentEntry | GiteaContentEntry[]> =>
   giteaRequest<GiteaContentEntry | GiteaContentEntry[]>(
     baseUrl,
     token,
     `/repos/${repository}/contents/${filePath.split('/').map(encodeURIComponent).join('/')}`,
     {},
-    fetchImpl,
+    fetchImpl, signal,
   )
 
 export const getGiteaIssue = (
@@ -206,7 +219,8 @@ export const getGiteaIssue = (
   repository: string,
   number: number,
   fetchImpl: FetchLike = fetch,
-): Promise<GiteaIssue> => giteaRequest<GiteaIssue>(baseUrl, token, `/repos/${repository}/issues/${number}`, {}, fetchImpl)
+  signal?: AbortSignal,
+): Promise<GiteaIssue> => giteaRequest<GiteaIssue>(baseUrl, token, `/repos/${repository}/issues/${number}`, {}, fetchImpl, signal)
 
 export const listGiteaIssueComments = (
   baseUrl: string,
@@ -214,8 +228,9 @@ export const listGiteaIssueComments = (
   repository: string,
   number: number,
   fetchImpl: FetchLike = fetch,
+  signal?: AbortSignal,
 ): Promise<GiteaComment[]> =>
-  giteaRequest<GiteaComment[]>(baseUrl, token, `/repos/${repository}/issues/${number}/comments`, {}, fetchImpl)
+  giteaRequest<GiteaComment[]>(baseUrl, token, `/repos/${repository}/issues/${number}/comments`, {}, fetchImpl, signal)
 
 export const createGiteaIssueComment = (
   baseUrl: string,
@@ -224,11 +239,12 @@ export const createGiteaIssueComment = (
   number: number,
   body: string,
   fetchImpl: FetchLike = fetch,
+  signal?: AbortSignal,
 ): Promise<GiteaComment> =>
   giteaRequest<GiteaComment>(baseUrl, token, `/repos/${repository}/issues/${number}/comments`, {
     method: 'POST',
     body: JSON.stringify({ body }),
-  }, fetchImpl)
+  }, fetchImpl, signal)
 
 export const getGiteaPull = (
   baseUrl: string,
@@ -236,7 +252,8 @@ export const getGiteaPull = (
   repository: string,
   number: number,
   fetchImpl: FetchLike = fetch,
-): Promise<GiteaPull> => giteaRequest<GiteaPull>(baseUrl, token, `/repos/${repository}/pulls/${number}`, {}, fetchImpl)
+  signal?: AbortSignal,
+): Promise<GiteaPull> => giteaRequest<GiteaPull>(baseUrl, token, `/repos/${repository}/pulls/${number}`, {}, fetchImpl, signal)
 
 export const listGiteaCommitStatuses = (
   baseUrl: string,
@@ -244,5 +261,6 @@ export const listGiteaCommitStatuses = (
   repository: string,
   sha: string,
   fetchImpl: FetchLike = fetch,
+  signal?: AbortSignal,
 ): Promise<GiteaStatus[]> =>
-  giteaRequest<GiteaStatus[]>(baseUrl, token, `/repos/${repository}/commits/${sha}/statuses`, {}, fetchImpl)
+  giteaRequest<GiteaStatus[]>(baseUrl, token, `/repos/${repository}/commits/${sha}/statuses`, {}, fetchImpl, signal)

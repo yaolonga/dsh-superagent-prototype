@@ -95,6 +95,7 @@ async function resolveGiteaDeployment(
   remote: string,
   rawBaseUrl: string,
   token: string,
+  signal?: AbortSignal,
 ): Promise<Deployment> {
   if (!rawBaseUrl) throw new SetupError('forgeUrlUnset')
   if (!token) throw new SetupError('forgeTokenUnset')
@@ -102,12 +103,12 @@ async function resolveGiteaDeployment(
   try { baseUrl = normalizeForgeBaseUrl(rawBaseUrl) } catch (error) {
     throw new SetupError('forgeUrlUnset', { output: reason(error) })
   }
-  const user = await getGiteaUser(baseUrl, token).catch((error: unknown) => {
+  const user = await getGiteaUser(baseUrl, token, fetch, signal).catch((error: unknown) => {
     throw new SetupError('forgeAuthFailed', { output: reason(error) })
   })
   const login = user.login || user.username || ''
   if (!login) throw new SetupError('forgeNoAccount')
-  const repo = await getGiteaRepo(baseUrl, token, remote).catch((error: unknown) => {
+  const repo = await getGiteaRepo(baseUrl, token, remote, fetch, signal).catch((error: unknown) => {
     throw new SetupError('repositoryUnreadable', { account: login, repository: remote, output: reason(error) })
   })
   if (!repo?.full_name) throw new SetupError('repositoryUnreported', { repository: remote })
@@ -124,13 +125,13 @@ async function resolveGiteaDeployment(
 }
 
 /** Verify the agent's repository identity and push access using the selected ForgeProvider strategy. */
-export async function resolveDeployment(machine: Machine, github: unknown, probe: Probe, path = process.env.PATH ?? ''): Promise<Deployment> {
+export async function resolveDeployment(machine: Machine, github: unknown, probe: Probe, path = process.env.PATH ?? '', signal?: AbortSignal): Promise<Deployment> {
   const { stateDir } = machine
   const accounts = GithubAccountsSchema.parse(github ?? {})
   const remote = accounts.repository
   if (!remote) throw new SetupError('repositoryUnset')
   if (accounts.provider === 'gitea') {
-    return resolveGiteaDeployment(machine, remote, accounts.baseUrl, accounts.token)
+    return resolveGiteaDeployment(machine, remote, accounts.baseUrl, accounts.token, signal)
   }
   if (!accounts.cli) throw new SetupError('agentCliUnset')
   let cli: string

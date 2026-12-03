@@ -110,9 +110,8 @@ function commentText(comment: GithubComment, kind: 'conversation' | 'inline' | '
 }
 export const mentions = (text: string, login: string, provider: ForgeOrigin['provider'] = 'github'): boolean => {
   // Gitea permits dots inside account names. A final dot remains sentence punctuation, while `.name` is part of another login.
-  const leftChars = provider === 'gitea' ? 'a-zA-Z0-9_.-' : 'a-zA-Z0-9_.-'
   const right = provider === 'gitea' ? '(?![a-zA-Z0-9_-]|\\.[a-zA-Z0-9_-])' : '(?![a-zA-Z0-9_.-])'
-  return new RegExp(`(?<![@${leftChars}])@${escapeRegExp(login)}${right}`, 'i').test(text)
+  return new RegExp(`(?<![@a-zA-Z0-9_.-])@${escapeRegExp(login)}${right}`, 'i').test(text)
 }
 const author = (user: { login: string; type?: string }, agent: string) =>
   ({ actor: { source: SOURCE, id: user.login }, human: isHumanLogin(user) && !sameName(user.login, agent) })

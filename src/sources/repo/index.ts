@@ -197,7 +197,10 @@ export const repositoryKind: SourceKind<RepositoryConfig> = {
         } else if (url.origin !== 'https://github.com') return { threads: [], terms: [] }
         const number = /\/(?:pull|pulls|issues)\/(\d+)\/?$/i.exec(pathname)?.[1]
         const repoMatch = /^\/([^/]+\/[^/]+)\/(?:pull|pulls|issues)\/\d+\/?$/i.exec(pathname)
-        if (!number || !repoMatch || !sameName(repoMatch[1]!, origin.repository ?? '')) return { threads: [], terms: [] }
+        const repoMatches = origin.provider === 'github' && !origin.repository
+          ? true
+          : sameName(repoMatch?.[1] ?? '', origin.repository ?? '')
+        if (!number || !repoMatch || !repoMatches) return { threads: [], terms: [] }
         return { threads: [`${SOURCE}:${repoThreadId(Number(number), origin)}`], terms: [] }
       } catch { return { threads: [], terms: [] } }
     }

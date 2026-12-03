@@ -116,27 +116,37 @@ export const getGiteaRepo = (
   signal?: AbortSignal,
 ): Promise<GiteaRepo> => giteaRequest<GiteaRepo>(baseUrl, token, `/repos/${repository}`, {}, fetchImpl, signal)
 
-export async function listGiteaNotifications(
+async function paginateGitea<T>(
   baseUrl: string,
   token: string,
-  since: string | undefined,
+  path: string,
+  params: Record<string, string | undefined>,
   fetchImpl: FetchLike = fetch,
   signal?: AbortSignal,
-): Promise<GiteaNotification[]> {
-  const all: GiteaNotification[] = []
+): Promise<T[]> {
+  const all: T[] = []
   const limit = 50
   for (let page = 1; ; page++) {
-    const qs = new URLSearchParams({ all: 'true', limit: String(limit), page: String(page) })
-    if (since) qs.set('since', since)
+    const qs = new URLSearchParams({ limit: String(limit), page: String(page) })
+    for (const [k, v] of Object.entries(params)) if (v !== undefined) qs.set(k, v)
     signal?.throwIfAborted()
-    const batch = await giteaRequest<GiteaNotification[]>(baseUrl, token, `/notifications?${qs.toString()}`, {}, fetchImpl, signal)
+    const batch = await giteaRequest<T[]>(baseUrl, token, `${path}?${qs.toString()}`, {}, fetchImpl, signal)
     all.push(...batch)
     if (batch.length < limit) break
   }
   return all
 }
 
-export async function listGiteaIssues(
+export const listGiteaNotifications = (
+  baseUrl: string,
+  token: string,
+  since: string | undefined,
+  fetchImpl: FetchLike = fetch,
+  signal?: AbortSignal,
+): Promise<GiteaNotification[]> =>
+  paginateGitea<GiteaNotification>(baseUrl, token, '/notifications', { all: 'true', since }, fetchImpl, signal)
+
+export const listGiteaIssues = (
   baseUrl: string,
   token: string,
   repository: string,
@@ -144,41 +154,18 @@ export async function listGiteaIssues(
   type?: 'issues' | 'pulls',
   fetchImpl: FetchLike = fetch,
   signal?: AbortSignal,
-): Promise<GiteaIssue[]> {
-  const all: GiteaIssue[] = []
-  const limit = 50
-  for (let page = 1; ; page++) {
-    const qs = new URLSearchParams({ state: 'all', limit: String(limit), page: String(page) })
-    if (since) qs.set('since', since)
-    if (type) qs.set('type', type)
-    signal?.throwIfAborted()
-    const batch = await giteaRequest<GiteaIssue[]>(baseUrl, token, `/repos/${repository}/issues?${qs.toString()}`, {}, fetchImpl, signal)
-    all.push(...batch)
-    if (batch.length < limit) break
-  }
-  return all
-}
+): Promise<GiteaIssue[]> =>
+  paginateGitea<GiteaIssue>(baseUrl, token, `/repos/${repository}/issues`, { state: 'all', since, type }, fetchImpl, signal)
 
-export async function listGiteaRepoComments(
+export const listGiteaRepoComments = (
   baseUrl: string,
   token: string,
   repository: string,
   since: string | undefined,
   fetchImpl: FetchLike = fetch,
   signal?: AbortSignal,
-): Promise<GiteaComment[]> {
-  const all: GiteaComment[] = []
-  const limit = 50
-  for (let page = 1; ; page++) {
-    const qs = new URLSearchParams({ limit: String(limit), page: String(page) })
-    if (since) qs.set('since', since)
-    signal?.throwIfAborted()
-    const batch = await giteaRequest<GiteaComment[]>(baseUrl, token, `/repos/${repository}/issues/comments?${qs.toString()}`, {}, fetchImpl, signal)
-    all.push(...batch)
-    if (batch.length < limit) break
-  }
-  return all
-}
+): Promise<GiteaComment[]> =>
+  paginateGitea<GiteaComment>(baseUrl, token, `/repos/${repository}/issues/comments`, { since }, fetchImpl, signal)
 
 export const getGiteaBranchHead = (
   baseUrl: string,
@@ -230,7 +217,7 @@ export const listGiteaIssueComments = (
   fetchImpl: FetchLike = fetch,
   signal?: AbortSignal,
 ): Promise<GiteaComment[]> =>
-  giteaRequest<GiteaComment[]>(baseUrl, token, `/repos/${repository}/issues/${number}/comments`, {}, fetchImpl, signal)
+  paginateGitea<GiteaComment>(baseUrl, token, `/repos/${repository}/issues/${number}/comments`, {}, fetchImpl, signal)
 
 export const createGiteaIssueComment = (
   baseUrl: string,

@@ -69,10 +69,11 @@ describe('ForgeProvider strategy & Gitea support', () => {
       if (url.endsWith('/commits/abc123/statuses')) {
         return new Response(JSON.stringify([{ id: 1, context: 'ci/build', status: 'success' }]), { status: 200 })
       }
-      if (url.endsWith('/issues/12/comments') && (!init?.method || init.method === 'GET')) {
+      const pathname = new URL(url).pathname
+      if (pathname.endsWith('/issues/12/comments') && (!init?.method || init.method === 'GET')) {
         return new Response(JSON.stringify([]), { status: 200 })
       }
-      if (url.endsWith('/issues/12/comments') && init?.method === 'POST') {
+      if (pathname.endsWith('/issues/12/comments') && init?.method === 'POST') {
         return new Response(JSON.stringify({ id: 99, body: 'ok', created_at: '2026-12-03T00:00:00Z' }), { status: 201 })
       }
       return new Response('err', { status: 500 })

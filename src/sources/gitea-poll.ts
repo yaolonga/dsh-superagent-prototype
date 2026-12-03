@@ -8,10 +8,9 @@ import {
   listGiteaNotifications,
 } from './gitea-client.ts'
 import { pullGiteaChecks } from './gitea-read.ts'
-import { ciCounts, ciFact, ciSummary, type CiSnapshot } from './github-read.ts'
-import { observePull, pullsOf, readPull, type Pull } from './github-pull.ts'
+import { observePull, pullsOf, readPull } from './github-pull.ts'
+import { nameRepoThread, reconcilePullCi } from './repo-common.ts'
 import {
-  ciTrigger,
   commentTrigger,
   issueTrigger,
   pullTrigger,
@@ -20,34 +19,6 @@ import {
 import type { RepositoryConfig } from './repository.ts'
 import type { SourceContext } from './host.ts'
 import { cursorAt, POLL_HORIZON_MS } from './poll.ts'
-
-function nameThread(ctx: SourceContext, number: number, title: string): void {
-  ctx.threads.patch(`github:${number}`, { title })
-  ctx.threads.describe(`github:${number}`, { label: `#${number} ${title}`, facts: { number: { value: `#${number}` } } })
-}
-
-async function pollGiteaPullCi(
-  ctx: SourceContext,
-  baseUrl: string,
-  token: string,
-  repository: string,
-  number: number,
-  pr: Pull,
-): Promise<void> {
-  const snapshot: CiSnapshot = await pullGiteaChecks(baseUrl, token, repository, pr.head.sha)
-  const fingerprint = JSON.stringify(snapshot)
-  const previous = ctx.state.get(KV.github.ci(number))
-  if (previous?.fingerprint === fingerprint) {
-    ctx.threads.describe(`github:${number}`, { facts: { ci: ciFact(ciCounts(snapshot)) } })
-    return
-  }
-  const revision = previous ? previous.revision + 1 : 0
-  if (previous) {
-    await ctx.receive(ciTrigger(pr, revision, ciSummary(snapshot, `PR #${number}`, `github/pulls/${number}/checks`)))
-  }
-  ctx.state.set(KV.github.ci(number), { fingerprint, revision })
-  ctx.threads.describe(`github:${number}`, { facts: { ci: ciFact(ciCounts(snapshot)) } })
-}
 
 /** Executes one Gitea polling round and returns the next poll interval in seconds. */
 export async function pollGiteaRound(ctx: SourceContext, signal?: AbortSignal): Promise<number> {
@@ -87,7 +58,7 @@ export async function pollGiteaRound(ctx: SourceContext, signal?: AbortSignal): 
         ...(isPr ? { pull_request: {} } : {}),
       }
       await ctx.receive(isPr ? pullTrigger(normalized, login) : issueTrigger(normalized, login))
-      nameThread(ctx, issue.number, issue.title)
+      nameRepoThread(ctx, issue.number, issue.title)
     }
 
     const comments = await listGiteaIssueComments(baseUrl, token, repository, number)
@@ -119,7 +90,8 @@ export async function pollGiteaRound(ctx: SourceContext, signal?: AbortSignal): 
     const pr = await readPull(ctx, number, signal)
     const ended = await observePull(ctx, pr)
     if (!ended && pr.head.sha) {
-      await pollGiteaPullCi(ctx, baseUrl, token, repository, number, pr)
+      const snapshot = await pullGiteaChecks(baseUrl, token, repository, pr.head.sha)
+      await reconcilePullCi(ctx, number, pr, snapshot)
     }
   }
 

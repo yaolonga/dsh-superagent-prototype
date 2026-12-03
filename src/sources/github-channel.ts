@@ -4,6 +4,7 @@ import type { OutboundMessage } from '../core/index.ts'
 import { CliError } from '../infra/commands.ts'
 import { sameName } from '../infra/text.ts'
 import { sendGitea } from './gitea-channel.ts'
+import { replyMarker } from './repo-common.ts'
 import type { SourceContext } from './host.ts'
 import type { ChannelLink, ChannelLinks } from './kind.ts'
 import { githubAddress, githubPage } from './github-trigger.ts'
@@ -22,7 +23,7 @@ export async function sendGithub(host: Pick<SourceContext, 'commands'>, message:
   const { repository, github } = commands.deployment
   const number = Number(message.channel.address.number)
   if (!number) throw new Error('Missing GitHub reply target')
-  const marker = `<!-- dsh-superagent:${message.id} -->`
+  const marker = replyMarker(message.id)
 
   try {
     // Retained trigger URLs also route replies queued before thread-aware delivery.

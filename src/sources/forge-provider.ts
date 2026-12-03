@@ -12,19 +12,6 @@ export const FORGE_OPTIONS: readonly ForgeOption[] = [
   { value: 'gitea', label: { zh: 'Gitea', en: 'Gitea' } },
 ]
 
-export interface ForgeConfigShape {
-  provider: ForgeKind
-  repository: string
-  cli: string
-  baseUrl: string
-  token: string
-}
-
-export interface ForgeIdentity {
-  login: string
-  noreply: string
-}
-
 export interface ForgeProviderMeta {
   readonly kind: ForgeKind
   readonly supportsCli: boolean

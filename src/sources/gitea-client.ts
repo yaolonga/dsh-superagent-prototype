@@ -1,5 +1,5 @@
 /** Gitea REST API v1 client used by the `gitea` ForgeProvider strategy. */
-import { normalizeForgeBaseUrl } from './provider.ts'
+import { normalizeForgeBaseUrl } from './forge-provider.ts'
 
 export type FetchLike = typeof fetch
 

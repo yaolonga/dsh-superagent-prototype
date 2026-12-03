@@ -1,0 +1,23 @@
+/** Gitea pull request reader returning the normalized `Pull` shape used by `github-pull.ts`. */
+import { getGiteaPull } from './gitea-client.ts'
+import type { Pull } from './github-pull.ts'
+import type { SourceContext } from './host.ts'
+
+export async function readGiteaPull(ctx: SourceContext, number: number): Promise<Pull> {
+  const gitea = ctx.deployment.gitea
+  if (!gitea) throw new Error('Missing Gitea deployment configuration')
+  const { baseUrl, token } = gitea
+  const pr = await getGiteaPull(baseUrl, token, ctx.deployment.repository, number)
+  return {
+    number,
+    title: pr.title,
+    state: pr.state,
+    html_url: pr.html_url ?? `${baseUrl}/${ctx.deployment.repository}/pulls/${number}`,
+    user: { login: pr.user?.login ?? pr.user?.username ?? '', type: 'User' },
+    body: pr.body ?? '',
+    created_at: pr.created_at,
+    merged: pr.merged ?? false,
+    merged_at: pr.merged_at ?? null,
+    head: { sha: pr.head?.sha ?? '', ref: pr.head?.ref ?? '', repo: { full_name: ctx.deployment.repository } },
+  }
+}

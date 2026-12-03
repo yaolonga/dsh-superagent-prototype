@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { key, liveTicket, type Follow, type OutboundMessage, type ThreadFact, type Ticket } from '../core/index.ts'
 import type { Deployment } from '../deployment.ts'
 import { sameName } from '../infra/text.ts'
-import { getGiteaPull } from '../forge/gitea-client.ts'
+import { readGiteaPull } from './gitea-pull.ts'
 import type { SourceContext } from './host.ts'
 import { githubPage, SOURCE, UserSchema } from './github-trigger.ts'
 
@@ -15,22 +15,7 @@ const PullSchema = z.looseObject({
 })
 export type Pull = z.infer<typeof PullSchema> & { number: number }
 export const readPull = async (ctx: SourceContext, number: number, signal?: AbortSignal): Promise<Pull> => {
-  if (ctx.deployment.provider === 'gitea' && ctx.deployment.gitea) {
-    const { baseUrl, token } = ctx.deployment.gitea
-    const pr = await getGiteaPull(baseUrl, token, ctx.deployment.repository, number)
-    return {
-      number,
-      title: pr.title,
-      state: pr.state,
-      html_url: pr.html_url ?? `${baseUrl}/${ctx.deployment.repository}/pulls/${number}`,
-      user: { login: pr.user?.login ?? pr.user?.username ?? '', type: 'User' },
-      body: pr.body ?? '',
-      created_at: pr.created_at,
-      merged: pr.merged ?? false,
-      merged_at: pr.merged_at ?? null,
-      head: { sha: pr.head?.sha ?? '', ref: pr.head?.ref ?? '', repo: { full_name: ctx.deployment.repository } },
-    }
-  }
+  if (ctx.deployment.provider === 'gitea') return readGiteaPull(ctx, number)
   return { ...await ctx.commands.withSignal(signal).api(PullSchema, `pulls/${number}`), number }
 }
 const pullNumber = (thread: string): number | undefined => thread.startsWith(`${SOURCE}:`) ? Number(thread.slice(SOURCE.length + 1)) : undefined

@@ -3,7 +3,7 @@ import { z } from 'zod'
 import type { OutboundMessage } from '../core/index.ts'
 import { CliError } from '../infra/commands.ts'
 import { sameName } from '../infra/text.ts'
-import { createGiteaIssueComment, listGiteaIssueComments } from '../forge/gitea-client.ts'
+import { sendGitea } from './gitea-channel.ts'
 import type { SourceContext } from './host.ts'
 import type { ChannelLink, ChannelLinks } from './kind.ts'
 import { githubAddress, githubPage } from './github-trigger.ts'
@@ -18,24 +18,11 @@ const missing = (error: unknown): boolean => error instanceof CliError && (error
 /** Posts a comment or review-thread reply with an embedded HTML marker so retries do not create duplicate comments. */
 export async function sendGithub(host: Pick<SourceContext, 'commands'>, message: OutboundMessage): Promise<'sent' | 'gone'> {
   const { commands } = host
-  const { repository, github, gitea, provider } = commands.deployment
+  if (commands.deployment.provider === 'gitea') return sendGitea(host, message)
+  const { repository, github } = commands.deployment
   const number = Number(message.channel.address.number)
-  if (!number) throw new Error('Missing repository reply target')
+  if (!number) throw new Error('Missing GitHub reply target')
   const marker = `<!-- dsh-superagent:${message.id} -->`
-
-  if (provider === 'gitea' && gitea) {
-    try {
-      const existing = await listGiteaIssueComments(gitea.baseUrl, gitea.token, repository, number)
-      if (existing.some(c => sameName(c.user?.login ?? c.user?.username ?? '', gitea.login) && (c.body ?? '').includes(marker))) {
-        return 'sent'
-      }
-      await createGiteaIssueComment(gitea.baseUrl, gitea.token, repository, number, `${message.text}\n\n${marker}`)
-      return 'sent'
-    } catch (error) {
-      if (error instanceof Error && /Gitea API (404|410)/.test(error.message)) return 'gone'
-      throw error
-    }
-  }
 
   try {
     // Retained trigger URLs also route replies queued before thread-aware delivery.

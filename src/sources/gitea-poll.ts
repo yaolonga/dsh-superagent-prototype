@@ -2,46 +2,28 @@
 import { threadKey } from '../core/index.ts'
 import { KV } from '../kv.ts'
 import { sameName } from '../infra/text.ts'
-import { ciCounts, ciFact, ciFailures, ciSummary, type CiSnapshot } from '../sources/github-read.ts'
-import { observePull, pullsOf, readPull, type Pull } from '../sources/github-pull.ts'
+import {
+  getGiteaIssue,
+  listGiteaIssueComments,
+  listGiteaNotifications,
+} from './gitea-client.ts'
+import { pullGiteaChecks } from './gitea-read.ts'
+import { ciCounts, ciFact, ciSummary, type CiSnapshot } from './github-read.ts'
+import { observePull, pullsOf, readPull, type Pull } from './github-pull.ts'
 import {
   ciTrigger,
   commentTrigger,
   issueTrigger,
   pullTrigger,
   SOURCE,
-} from '../sources/github-trigger.ts'
-import type { GithubConfig } from '../sources/github.ts'
-import type { SourceContext } from '../sources/host.ts'
-import { cursorAt, POLL_HORIZON_MS } from '../sources/poll.ts'
-import {
-  getGiteaIssue,
-  listGiteaCommitStatuses,
-  listGiteaIssueComments,
-  listGiteaNotifications,
-} from './gitea-client.ts'
+} from './github-trigger.ts'
+import type { GithubConfig } from './github.ts'
+import type { SourceContext } from './host.ts'
+import { cursorAt, POLL_HORIZON_MS } from './poll.ts'
 
 function nameThread(ctx: SourceContext, number: number, title: string): void {
   ctx.threads.patch(`github:${number}`, { title })
   ctx.threads.describe(`github:${number}`, { label: `#${number} ${title}`, facts: { number: { value: `#${number}` } } })
-}
-
-export async function pullGiteaChecks(
-  baseUrl: string,
-  token: string,
-  repository: string,
-  head: string,
-): Promise<CiSnapshot> {
-  const raw = await listGiteaCommitStatuses(baseUrl, token, repository, head)
-  const latest = new Map<string, string>()
-  for (const item of raw) {
-    if (item.context && !latest.has(item.context)) latest.set(item.context, item.status)
-  }
-  return {
-    head,
-    checks: [],
-    statuses: [...latest].map(([context, state]) => ({ context, state })).sort((a, b) => a.context.localeCompare(b.context)),
-  }
 }
 
 async function pollGiteaPullCi(
@@ -52,7 +34,7 @@ async function pollGiteaPullCi(
   number: number,
   pr: Pull,
 ): Promise<void> {
-  const snapshot = await pullGiteaChecks(baseUrl, token, repository, pr.head.sha)
+  const snapshot: CiSnapshot = await pullGiteaChecks(baseUrl, token, repository, pr.head.sha)
   const fingerprint = JSON.stringify(snapshot)
   const previous = ctx.state.get(KV.github.ci(number))
   if (previous?.fingerprint === fingerprint) {

@@ -193,7 +193,8 @@ function RowsField({ field, value, saved, onChange, labels, refreshLabels }: {
   const cell = (row: Row, index: number, column: Column) => {
     const id = row[key.key] ?? '', change = (next: string) => set(index, { ...row, [column.key]: next })
     if (column === key && (savedKeys.has(id) || (!choose && labels[id]))) {
-      return <span key={column.key} className={labels[id] ? 'dt-row-label' : 'dt-row-label dt-mono'} title={id}>{labels[id] ?? id}</span>
+      const display = labels[id] || row.name
+      return <span key={column.key} className={display ? 'dt-row-label' : 'dt-row-label dt-mono'} title={id}>{display || id}</span>
     }
     if (column === key && choose) {
       return <select key={column.key} className="dt-select" aria-label={choose} required value={id}

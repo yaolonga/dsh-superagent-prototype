@@ -14,6 +14,25 @@ import type { Store } from '../app/store.ts'
 
 const execFileAsync = promisify(execFile)
 const DAY_MS = 24 * 60 * 60_000
+const workspaceLocks = new Map<string, Promise<void>>()
+
+/** Serializes directory creation/launch and TTL deletion for the same workspace directory. */
+export async function withWorkspaceLock<T>(directory: string, fn: () => Promise<T>): Promise<T> {
+  if (!directory) return fn()
+  const key = path.resolve(directory)
+  const previous = workspaceLocks.get(key) ?? Promise.resolve()
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  const tail = previous.then(() => gate, () => gate)
+  workspaceLocks.set(key, tail)
+  await previous.catch(() => {})
+  try {
+    return await fn()
+  } finally {
+    release()
+    if (workspaceLocks.get(key) === tail) workspaceLocks.delete(key)
+  }
+}
 
 function under(file: string, dir: string): boolean {
   const rel = path.relative(path.resolve(dir), path.resolve(file))
@@ -49,7 +68,7 @@ export async function defaultRemoveWorktree(directory: string, root: string): Pr
 }
 
 export interface WorktreeCleanerHost {
-  readonly store: { readonly tickets: Pick<Store['tickets'], 'list'>; settings(): Settings }
+  readonly store: { readonly tickets: Pick<Store['tickets'], 'list'> & Partial<Pick<Store['tickets'], 'get'>>; settings(): Settings }
   readonly stateDir: string
   paused(): boolean
   readonly intervalMs?: number
@@ -93,7 +112,16 @@ export class WorktreeCleaner {
       const dir = ticket.execution?.directory
       if (!dir) continue
       try {
-        if (await this.remove(dir, root)) removed.push(dir)
+        const deleted = await withWorkspaceLock(dir, async () => {
+          // Re-read ticket state inside the workspace lock so resumed tickets are never deleted.
+          const latest = this.host.store.tickets.get?.(ticket.id)
+            ?? this.host.store.tickets.list().find(item => item.id === ticket.id)
+          if (!latest?.ended || latest.execution?.directory !== dir) return false
+          const endedMs = Date.parse(latest.ended.at)
+          if (!Number.isFinite(endedMs) || nowMs - endedMs < ttlMs) return false
+          return this.remove(dir, root)
+        })
+        if (deleted) removed.push(dir)
       } catch {
         // Best-effort cleanup; a locked or busy directory will be retried on the next sweep.
       }

@@ -88,8 +88,10 @@ async function connectStream(ctx: SourceContext, config: DingTalkConfig, signal:
             return
           }
           if (frame.type === 'CALLBACK' && frame.headers.topic === '/v1.0/im/bot/messages/get') {
+            const currentConfig = ctx.config<DingTalkConfig>(SOURCE)
+            if (!currentConfig) return
             const payload = JSON.parse(frame.data) as DingTalkBotMessage
-            await processDingTalkMessage(ctx, config, payload)
+            await processDingTalkMessage(ctx, currentConfig, payload)
             // Ack only after parsing, scope-checked caching, and durable ctx.receive() succeed.
             ws.send(streamAck(frame.headers.messageId, { status: 'SUCCESS' }))
           }

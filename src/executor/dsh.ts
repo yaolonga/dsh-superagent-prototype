@@ -9,6 +9,7 @@ import type { AssessmentOutcome, Assignment, EngineForExecutor, Execution, Execu
   from '../core/index.ts'
 import type { Machine } from '../deployment.ts'
 import { runAsWorker, verifyDirectory } from '../infra/environment.ts'
+import { withWorkspaceLock } from './cleanup.ts'
 import type { Settings } from '../policy.ts'
 import type { Store } from '../app/store.ts'
 import type { DevlogStore } from '../app/devlog.ts'
@@ -435,15 +436,18 @@ export class DshExecutor implements Executor {
     const source = sourceTrigger(this.host, ticket)
     const workspace = ticket.execution?.directory ?? ''
     if (!current()) return
-    // Prepare the workspace directory once; an existing directory counts as already prepared, including worktrees created before `prepare` commands existed.
-    if (!await stat(workspace).then(() => true, () => false)) {
-      await this.prepareDirectory(ticket)
-      if (!current()) return
-    }
-    if (!current()) return
     const sessionId = workerSessionId(ticket.id)
-    const agent = await this.host.sessions.ensure(sessionId, workspace, ticket.title, 'worker')
-    if (!current()) return
+    const agent = await withWorkspaceLock(workspace, async () => {
+      if (!current()) return undefined
+      // Prepare the workspace directory once; an existing directory counts as already prepared, including worktrees created before `prepare` commands existed.
+      if (!await stat(workspace).then(() => true, () => false)) {
+        await this.prepareDirectory(ticket)
+        if (!current()) return undefined
+      }
+      if (!current()) return undefined
+      return this.host.sessions.ensure(sessionId, workspace, ticket.title, 'worker')
+    })
+    if (!agent || !current()) return
     // The background work of the Assignment this one replaces stops first, so its end does not clear this one's message.
     await this.stopped(ticket.id)
     if (!current()) return

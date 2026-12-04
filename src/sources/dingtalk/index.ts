@@ -62,6 +62,7 @@ export const dingtalkKind: SourceKind<DingTalkConfig> = {
       key: 'clientSecret',
       type: 'secret',
       label: { zh: '应用 Client Secret', en: 'App Client Secret' },
+      placeholder: { zh: '输入钉钉企业内部应用机器人的 Client Secret', en: 'Enter Client Secret of the DingTalk enterprise bot app' },
       hint: { zh: '钉钉企业内部应用机器人的 Client Secret。', en: 'Client Secret of the DingTalk enterprise bot app.' },
     },
     {

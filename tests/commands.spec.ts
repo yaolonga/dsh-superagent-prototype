@@ -14,7 +14,7 @@ sources.register(feishuKind); sources.register(githubKind)
 const send = (commands: Commands, message: OutboundMessage) => sources.send(message, commands)
 const deployment = testDeployment({ github: { ...testDeployment().github, cli: '/path/agent-gh' } })
 const REPOSITORY = deployment.repository
-const reply = { id: 'stable-operation', channel: githubChannel(8), text: 'Done', kind: 'reply' as const }
+const reply = { id: 'stable-operation', channel: githubChannel(8, undefined, { provider: 'github', repository: REPOSITORY }), text: 'Done', kind: 'reply' as const }
 describe('account-isolated operations', () => {
   it('uses the agent account\'s GitHub CLI and preserves literal shell metacharacters in argv', async () => {
     const commands = new Commands(() => deployment, {}, new AbortController().signal); const run = vi.spyOn(commands,'run').mockResolvedValue('{}')
@@ -69,6 +69,14 @@ describe('Channels', () => {
   const commands = () => new Commands(() => deployment, {}, new AbortController().signal)
   const feishu = { ...reply, channel: feishuChannel('oc_1', 'om_1') }
   const lark = (code: number, message: string) => commandError({ stderr: JSON.stringify({ error: { code, message } }), code: 1 })
+  it('refuses unidentified legacy and other-repository replies before making any API call', async () => {
+    const value = commands(), api = vi.spyOn(value, 'api'), pages = vi.spyOn(value, 'pages')
+    for (const channel of [githubChannel(8), githubChannel(8, undefined, { provider: 'github', repository: 'other/repo' })]) {
+      expect(await send(value, { ...reply, channel })).toBe('gone')
+    }
+    expect(api).not.toHaveBeenCalled()
+    expect(pages).not.toHaveBeenCalled()
+  })
   it('drop a Feishu reply to a recalled message or one Feishu no longer finds, and say how to add the bot to a chat', async () => {
     const value = commands()
     const run = vi.spyOn(value, 'run')

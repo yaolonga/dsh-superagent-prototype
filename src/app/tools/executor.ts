@@ -44,21 +44,21 @@ export function executorTools(host: ExecutorToolsHost, ticket: Ticket): Tool[] {
       name: 'orchestrator_thread_unrelated',
       description: 'Stop following an attached thread that is not about this ticket, as the work section says; its own threads cannot be dropped.',
       schema: z.object({
-        thread: z.string().min(1).describe('The thread key, which trigger/<id> of one of its messages shows as thread, such as feishu:<chat>:<root> or github:<number>.'),
+        thread: z.string().min(1).describe('Copy the exact existing thread key shown as thread by trigger/<id> or a thread resource; repository keys include provider, site and repository. Do not construct a key from an Issue or PR number.'),
         reason: z.string().trim().min(1).max(300).describe('One sentence on why the thread is not about this ticket.'),
       }).strict(),
       execute: async args => { host.engine.markUnrelated(ticketId, args.thread, args.reason); return { removed: true, thread: args.thread } },
     }),
     tool({
       name: 'orchestrator_thread_follow',
-      description: 'Follow a related thread, such as an Issue or another PR, for context only.',
+      description: 'Follow a related existing thread, such as an Issue or another PR, for context only. Copy its exact thread key from a resource.',
       schema: z.object({
-        thread: z.string().describe('Thread key, such as github:<number>.'),
+        thread: z.string().describe('Exact existing thread key returned by a trigger or thread resource. Repository keys include provider, site and repository; never construct github:<number> from an Issue or PR number.'),
         reason: z.string().trim().min(1).max(300).describe('How it relates, in one sentence.'),
       }).strict(),
       execute: async args => host.store.atomic(() => {
         const at = args.thread.indexOf(':')
-        if (at < 1 || at === args.thread.length - 1) throw new Error('A thread key is <source>:<id>, such as github:<number>')
+        if (at < 1 || at === args.thread.length - 1) throw new Error('Copy the existing <source>:<id> thread key from a trigger or thread resource')
         const followed = host.engine.followForContext(ticketId, { source: args.thread.slice(0, at), id: args.thread.slice(at + 1) })
         if (followed) host.sessions.notify(...threadFollowedNotice(ticketId, args.thread, args.reason))
         return { followed, thread: args.thread }

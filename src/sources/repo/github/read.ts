@@ -13,7 +13,7 @@ const StatusSchema = z.looseObject({ context: z.string(), state: z.string() })
 
 /** Reads a non-hidden file or directory listing from the repository's default branch via the GitHub API; hidden entries and `node_modules` are rejected. */
 export async function readRepositoryPath(commands: Commands, path: string, kind: 'file' | 'directory'): Promise<string> {
-  if (commands.deployment.provider === 'gitea') return readGiteaPath(commands, path, kind)
+  if (commands.deployment.provider === 'gitea') return readGiteaPath(commands, path, kind, commands.signal)
   const parts = path.split('/').filter(part => part && part !== '.')
   if (parts.some(part => part === '..' || part.startsWith('.') || part === 'node_modules')) throw new Error('Only non-hidden repository source paths are available')
   const resource = `contents/${parts.map(encodeURIComponent).join('/')}`
@@ -28,7 +28,7 @@ export async function readRepositoryPath(commands: Commands, path: string, kind:
 export async function pullChecks(commands: Commands, head: string, tally?: Tally): Promise<CiSnapshot> {
   if (commands.deployment.provider === 'gitea' && commands.deployment.gitea) {
     const { baseUrl, token } = commands.deployment.gitea
-    return pullGiteaChecks(baseUrl, token, commands.deployment.repository, head)
+    return pullGiteaChecks(baseUrl, token, commands.deployment.repository, head, commands.signal)
   }
   const page = z.looseObject({ check_runs: z.array(z.unknown()) })
   const pages = await commands.api(z.array(page), `commits/${head}/check-runs?per_page=100`, '--paginate', '--slurp')
@@ -85,7 +85,7 @@ export async function readGithub(commands: Commands, resource: string): Promise<
   }
   const path = `${kind}/${number}`
   if (commands.deployment.provider === 'gitea') {
-    return readGitea(commands, kind as 'issues' | 'pulls', Number(number), section)
+    return readGitea(commands, kind as 'issues' | 'pulls', Number(number), section, commands.signal)
   }
   if (section === 'checks') {
     if (match[4]) throw new Error('Checks do not take a page number')
@@ -116,7 +116,7 @@ export async function readGithub(commands: Commands, resource: string): Promise<
 }
 /** Reads one page of an Issue or PR conversation (with the Issue/PR description first on page 1), using comment URLs as message IDs. */
 async function conversationPage(commands: Commands, number: number, page: number) {
-  if (commands.deployment.provider === 'gitea') return giteaConversationPage(commands, number, page)
+  if (commands.deployment.provider === 'gitea') return giteaConversationPage(commands, number, page, commands.signal)
   const messages: ContextMessage[] = []
   if (page === 1) {
     const issue = await commands.api(IssueSchema, `issues/${number}`)

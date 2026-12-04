@@ -5,6 +5,13 @@ export type FetchLike = typeof fetch
 /** Maximum duration of one Gitea request. Callers may still cancel sooner with `signal`. */
 export const GITEA_TIMEOUT_MS = 30_000
 
+/** Preserves the HTTP status so pollers can distinguish permanently gone objects from retryable reads. */
+export class GiteaApiError extends Error {
+  constructor(readonly status: number, path: string, detail: string) {
+    super(`Gitea API ${status} ${path}: ${detail.slice(0, 300)}`)
+  }
+}
+
 export interface GiteaUser {
   id: number
   login: string
@@ -97,12 +104,16 @@ async function giteaRequest<T>(
   headers.set('Authorization', `token ${token}`)
   if (init.body && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json')
   const requestSignal = signal ? AbortSignal.any([signal, AbortSignal.timeout(GITEA_TIMEOUT_MS)]) : AbortSignal.timeout(GITEA_TIMEOUT_MS)
-  const res = await fetchImpl(url, { ...init, headers, signal: requestSignal })
+  requestSignal.throwIfAborted()
+  const res = await fetchImpl(url, { ...init, headers, redirect: 'error', signal: requestSignal })
   if (!res.ok) {
     const detail = await res.text().catch(() => '')
-    throw new Error(`Gitea API ${res.status} ${path}: ${detail.slice(0, 300)}`)
+    requestSignal.throwIfAborted()
+    throw new GiteaApiError(res.status, path, token ? detail.split(token).join('[redacted]') : detail)
   }
-  return res.json() as Promise<T>
+  const body = await res.json() as T
+  requestSignal.throwIfAborted()
+  return body
 }
 
 export const getGiteaUser = (baseUrl: string, token: string, fetchImpl: FetchLike = fetch, signal?: AbortSignal): Promise<GiteaUser> =>
@@ -250,4 +261,4 @@ export const listGiteaCommitStatuses = (
   fetchImpl: FetchLike = fetch,
   signal?: AbortSignal,
 ): Promise<GiteaStatus[]> =>
-  giteaRequest<GiteaStatus[]>(baseUrl, token, `/repos/${repository}/commits/${sha}/statuses`, {}, fetchImpl, signal)
+  paginateGitea<GiteaStatus>(baseUrl, token, `/repos/${repository}/commits/${sha}/statuses`, {}, fetchImpl, signal)

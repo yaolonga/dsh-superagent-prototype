@@ -66,7 +66,7 @@ describe('ForgeProvider strategy & Gitea support', () => {
       calls.push({ url, method: init?.method, body: init?.body ? JSON.parse(String(init.body)) : undefined })
       if (url.endsWith('/api/v1/user')) return new Response(JSON.stringify({ id: 1, login: 'bot' }), { status: 200 })
       if (url.endsWith('/api/v1/repos/org/app')) return new Response(JSON.stringify({ full_name: 'org/app', permissions: { push: true } }), { status: 200 })
-      if (url.endsWith('/commits/abc123/statuses')) {
+      if (new URL(url).pathname.endsWith('/commits/abc123/statuses')) {
         return new Response(JSON.stringify([{ id: 1, context: 'ci/build', status: 'success' }]), { status: 200 })
       }
       const pathname = new URL(url).pathname
@@ -81,11 +81,8 @@ describe('ForgeProvider strategy & Gitea support', () => {
 
     expect((await getGiteaUser('https://git.example.com', 'tok', fakeFetch)).login).toBe('bot')
     expect((await getGiteaRepo('https://git.example.com', 'tok', 'org/app', fakeFetch)).full_name).toBe('org/app')
+    vi.stubGlobal('fetch', fakeFetch)
     const checks = await pullGiteaChecks('https://git.example.com', 'tok', 'org/app', 'abc123')
-      .catch(async () => {
-        vi.stubGlobal('fetch', fakeFetch)
-        return pullGiteaChecks('https://git.example.com', 'tok', 'org/app', 'abc123')
-      })
     expect(checks.statuses).toEqual([{ context: 'ci/build', state: 'success' }])
 
     vi.stubGlobal('fetch', fakeFetch)

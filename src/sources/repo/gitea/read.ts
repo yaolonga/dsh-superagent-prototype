@@ -1,10 +1,10 @@
 /** Read-only Gitea issue, PR, comment, and commit-status inspection for assessments and workers. */
 import type { Commands } from '../../../infra/commands.ts'
-import { getGiteaContents, getGiteaIssue, getGiteaPull, listGiteaCommitStatuses, listGiteaIssueComments } from './client.ts'
+import { getGiteaContents, getGiteaIssue, getGiteaPull, listGiteaCommitStatuses, listGiteaIssueComments, type GiteaStatus } from './client.ts'
 import type { CiSnapshot } from '../common.ts'
 import type { ContextMessage } from '../../kind.ts'
 
-export async function readGiteaPath(commands: Commands, path: string, kind: 'file' | 'directory', signal?: AbortSignal): Promise<string> {
+export async function readGiteaPath(commands: Commands, path: string, kind: 'file' | 'directory', signal = commands.signal): Promise<string> {
   const gitea = commands.deployment.gitea
   if (!gitea) throw new Error('Missing Gitea deployment configuration')
   const parts = path.split('/').filter(part => part && part !== '.')
@@ -31,12 +31,18 @@ export async function pullGiteaChecks(
   signal?: AbortSignal,
 ): Promise<CiSnapshot> {
   const raw = await listGiteaCommitStatuses(baseUrl, token, repository, head, fetch, signal)
-  const latest = new Map<string, string>()
-  for (const s of raw) if (s.context && !latest.has(s.context)) latest.set(s.context, s.status)
+  const latest = new Map<string, GiteaStatus>()
+  for (const status of raw) {
+    if (!status.context) continue
+    const previous = latest.get(status.context)
+    const at = Date.parse(status.created_at ?? ''), before = Date.parse(previous?.created_at ?? '')
+    const newer = Number.isFinite(at) && Number.isFinite(before) && at !== before ? at > before : status.id > (previous?.id ?? -1)
+    if (!previous || newer) latest.set(status.context, status)
+  }
   return {
     head,
     checks: [],
-    statuses: [...latest].map(([context, state]) => ({ context, state })).sort((a, b) => a.context.localeCompare(b.context)),
+    statuses: [...latest].map(([context, status]) => ({ context, state: status.status })).sort((a, b) => a.context.localeCompare(b.context)),
   }
 }
 
@@ -45,7 +51,7 @@ export async function readGitea(
   kind: 'issues' | 'pulls',
   number: number,
   section: string | undefined,
-  signal?: AbortSignal,
+  signal = commands.signal,
 ): Promise<unknown> {
   const gitea = commands.deployment.gitea
   if (!gitea) throw new Error('Missing Gitea deployment configuration')
@@ -101,7 +107,7 @@ export async function giteaConversationPage(
   commands: Commands,
   number: number,
   page: number,
-  signal?: AbortSignal,
+  signal = commands.signal,
 ): Promise<{ messages: ContextMessage[]; next_resource: string | null }> {
   const gitea = commands.deployment.gitea
   if (!gitea) throw new Error('Missing Gitea deployment configuration')

@@ -4,8 +4,10 @@
 import { USER_ERRORS } from '../core/errors.ts'
 import { SETUP_PROBLEMS } from '../setup.ts'
 import { HEALTH_TEXT } from '../sources/host.ts'
+import { SETTINGS_TEXT } from './locales/settings.ts'
 
 const TEXT = {
+  ...SETTINGS_TEXT,
   // Shared
   title: ['Superagent', 'Superagent'],
   close: ['关闭', 'Close'],

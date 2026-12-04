@@ -20,7 +20,7 @@ import { bundledSkills } from './skill-files.ts'
 import { SKILL_PREFIX, type PromptVersion, type Prompts } from './prompts.ts'
 import type { Store } from './store.ts'
 import { KV } from '../kv.ts'
-import { defaultCredentialPaths, fileToolTarget, guardAllowPaths, guardDecision, type GuardRole } from './guard.ts'
+import { defaultCredentialPaths, repositoryCredentialPaths, fileToolTarget, guardAllowPaths, guardDecision, type GuardRole } from './guard.ts'
 import type { RegisterTool, Tool } from './tools/tool.ts'
 
 /** Host dependencies used by `Sessions`. */
@@ -38,6 +38,8 @@ export interface SessionsHost {
   closing(): boolean
   /** Execution environment variables for `ticket`, rendered into its worker's system prompt. */
   environment(ticket: Ticket): Variable[]
+  /** Prevents a surviving worker or subagent from using the credentials of a different repository deployment. */
+  repositoryMatches?(ticket: Ticket): boolean
   /** Tools to register on the main Session (`ticket === undefined`) or on `ticket`'s worker Session. */
   tools(agent: Agent, ticket?: Ticket): Tool[]
 }
@@ -268,7 +270,7 @@ export class Sessions {
     }, {
       protectedPaths: stateDir ? [stateDir] : [],
       allowPaths: stateDir ? guardAllowPaths(settings, stateDir) : [],
-      credentialPaths: defaultCredentialPaths(),
+      credentialPaths: [...defaultCredentialPaths(), ...(stateDir ? repositoryCredentialPaths(stateDir) : [])],
       blockedCommands: settings.executor.blockedCommands,
       routed: role === 'orchestrator' ? this.routed(agent) : undefined,
     })
@@ -311,6 +313,7 @@ export class Sessions {
     return [agent.ctx.tools.restrict({ allow }), agent.ctx.tools.guard(execution => {
       const current = store.tickets.get(ticketId)
       if (!current || !liveTicket(current)) return 'Ticket ended; new work needs a new authorized ticket'
+      if (this.host.repositoryMatches?.(current) === false) return 'Ticket repository is unknown or differs from this Profile; resume it in its original Profile or create a new ticket'
       return this.guardCall(agent, 'worker', current, execution)
     })]
   }

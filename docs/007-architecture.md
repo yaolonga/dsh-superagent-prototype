@@ -322,6 +322,9 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/app/store-read.ts` | `storeReads`: the Store's read queries for the views, the tools and the Sources' polls, which never write |
 | `src/app/migration.ts` | The schema 11 migration: one step from schema 10 that writes every stored record in its current shape |
 | `src/app/migration-12.ts` | The schema 12 migration: upgrades repository provider defaults and namespaces legacy Gitea Thread identities |
+| `src/app/migration-13.ts` | schema 13 的仓库历史迁移：仅按可信来源证据为旧 GitHub 记录补齐仓库命名空间，保留无证据历史 |
+| `src/app/migrations/execution-origins.ts` | 从触发或接受工单前的配置历史冻结执行仓库身份；证据缺失的旧 IM 工作区保持隔离 |
+| `src/app/migrations/gitea-observations.ts` | 为旧版已开启的 Gitea 观察类型继承停机读取窗口，保留新开启类型的激活基线 |
 | `src/app/devlog.ts` | Persistent structured development log store for diagnostic events and passes |
 | `src/app/guard.ts` | Runtime safety guards and invariants across passes and deliveries |
 | `src/app/watchdog.ts` | Worker stall and timeout watchdog monitoring |
@@ -356,7 +359,10 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/app/views/sources.ts` | The Source status: each Source instance's state, its last day's counts, and what it filtered and dropped in that day |
 | `src/app/views/settings.ts` | The settings page's view: each block with its revision, each Source's settings with its kind's form, and the execution environment |
 | `src/app/views/overview.ts` | The overview: Tickets that need a person, problems, the last day's flow and the Executor's load |
-| `src/executor/dsh.ts` | The DshExecutor, `WorkerSlots`, `ticketExecution`, `inputMessage` and `mandateInstructions` |
+| `src/executor/dsh.ts` | DshExecutor：派工、输入投递、恢复与自动重试的生命周期，以及每次进入工作区前的仓库身份检查 |
+| `src/executor/messages.ts` | 派工消息、输入消息、批次摘要及执行约束的纯函数 |
+| `src/executor/slots.ts` | WorkerSlots：派工、唤醒与人工追问保留槽位的并发控制 |
+| `src/executor/workspace.ts` | 缺失工作区的准备及失败边界，首次进入和复用目录均验证 Git 凭据配置 |
 | `src/executor/background.ts` | A worker's background work in DeepSeek Harness, the shell jobs its Session owns (`ctx.jobs`) and its subagents (`ctx.subagents`): `runningJobs`, `untilQuiet`, `killJobs`, `collectJobs`, `stopSubagents`, `stopBackground`, `until`, and `cancelled`, the workers whose turn a stop of their subagents cancelled |
 | `src/executor/cleanup.ts` | Worktree directory locking and stale worktree cleanup |
 | `src/executor/repository-origin.ts` | Verifies that repository tickets only execute under the deployment matching their origin Trigger |
@@ -367,6 +373,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/infra/health.ts` | The `HealthBoard`, every part's health entry, each claimed by its one writer |
 | `src/sources/kind.ts` | The `SourceKind` protocol |
 | `src/sources/registry.ts` | `SourceRegistry` |
+| `src/sources/secrets.ts` | Source 只写凭据契约：统一元数据、脱敏、配置状态、显式凭据变更及浏览器草稿清洗 |
 | `src/sources/host.ts` | `SourceHost`, `SourceContext`, `Health`, `health` and the fixed health texts |
 | `src/sources/poll.ts` | What GitHub and Feishu polling share: `POLL_HORIZON_MS`, `polled`, `cursorAt`, and `pollThreads`, which keeps a failure on its Thread as `pollError` |
 | `src/sources/repo/index.ts` | Unified repository Source kind (`github`) and plugin entry, exported as `./github-watch`, dispatching GitHub and Gitea strategies |
@@ -374,11 +381,14 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/sources/repo/identity.ts` | Canonical repository origin (`provider`, `baseUrl`, `repository`) extraction and comparison |
 | `src/sources/repo/common.ts` | Shared repository helpers for CI check snapshots, thread naming, and idempotent reply markers |
 | `src/sources/repo/github/index.ts` | GitHub polling round: notifications, pull requests of open Tickets with CI, and subscribed Threads |
+| `src/sources/repo/github/state.ts` | 按平台、站点与仓库身份隔离 GitHub 游标、通知重试、观察流及 CI 基线 |
 | `src/sources/repo/github/trigger.ts` | Repository comments, reviews, Issue bodies, CI changes as Triggers, and namespaced Thread/channel addresses |
 | `src/sources/repo/github/pull.ts` | The pull request rules (`claimPull`, `observePull`), closes reported to the Engine, and `pullEndNotices` |
 | `src/sources/repo/github/channel.ts` | The GitHub Channel: comments and review thread replies, `sent` or `gone` |
 | `src/sources/repo/github/read.ts` | CI snapshots, repository reads, `github/` resources, and `githubThreadContext` |
 | `src/sources/repo/gitea/index.ts` | Gitea polling round: paginated notifications, observed issue/PR/comment/CI streams, and subscribed Threads |
+| `src/sources/repo/gitea/streams.ts` | Gitea 独立观察流、分类启用基线、逐项摄取、取消传播及成功后游标提交 |
+| `src/sources/repo/gitea/state.ts` | Gitea 通知、观察流、讨论及 CI 的类型化持久键，供轮询和升级迁移共用 |
 | `src/sources/repo/gitea/client.ts` | Gitea REST API client with timeout and AbortSignal support |
 | `src/sources/repo/gitea/pull.ts` | Gitea PR normalization into the shared `Pull` model |
 | `src/sources/repo/gitea/channel.ts` | The Gitea Channel: idempotent issue/PR comment replies with origin validation |
@@ -408,6 +418,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/client/thread.tsx`, `ticket.tsx` | The record pages: a Thread with its timeline, and a Ticket with its authorization, Inputs and Assignments |
 | `src/client/settings.tsx` | The Settings tab: the group navigation and the group on screen |
 | `src/client/settings-kit.tsx` | The building blocks of settings blocks: the settings the stage groups share, `useBlockDraft`, the fields, among them a Source kind's, and the history of saves |
+| `src/client/settings/secret.tsx` | 只写凭据输入控件：空白保留、输入替换、显式勾选删除及仅内存保存提示 |
 | `src/client/prompts.tsx` | The Prompts settings: the page owns the view it read and its editor the draft, and the Edit, Full prompt and History tabs render from them; a built-in part's editor shows a changed default and keeps or drops the override |
 | `src/client/prompt-config.ts` | The prompt configuration by section, by the team sections, skill names, built-in parts (`part/<key>`, with `withOverride`) and part headings the prompt views give, and the line diff of the full prompt, as pure functions |
 | `src/client/deployment.tsx` | The Deployment settings, also shown in DeepSeek Harness's Plugin Manager |
@@ -419,6 +430,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/client/text.ts` | Copy by key and the wording of domain values, reasons, senders and times |
 | `src/client/marks.ts` | The marks of the states the views classify: a Ticket's or a Thread's stage, a Source's state and a Decision's outcome, each as a dot, an icon, a tone and a label |
 | `src/client/locales.ts` | All copy in both languages, and the glossary of [001 Domain model](001-domain.md) |
+| `src/client/locales/settings.ts` | 凭据设置与执行器审计的中英文扩展文案 |
 | `src/client/client.css`, `css.d.ts` | The panel's stylesheet, loaded as text |
 
 `src/sources/github.ts` and `src/sources/feishu.ts` are also the entries of the two Source plugins, built by `tsdown.config.ts` and exported in `package.json` as `./github-watch` and `./feishu-watch`. The bundle's `cordis.patch.yml` inserts the three plugins, with Feishu disabled.
@@ -452,6 +464,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `tests/runtime-concurrency.spec.ts` | Work that overlaps: Triggers during a pass, Tickets that change during deliveries and launches |
 | `tests/http.spec.ts` | The same-origin and loopback checks, the status of each kind of failure, the body limit, path parameters and queries |
 | `tests/settings.spec.ts` | Settings saves that race a model or account check, a Policy sync that a save outran, and the refusals of the pause, a sync and a block |
+| `tests/settings-secrets.spec.ts` | 面板和模型读取脱敏、凭据修改权限、空值保持、失败保留旧值、显式删除与审计历史 |
 | `tests/views.spec.ts` | What the management views derive from the Store, such as the Thread a dropped message belongs to |
 | `tests/timeline.spec.ts` | A Thread's pages and a Trigger's neighbours by time and then id, with every received Trigger's time in one form |
 | `tests/migration.spec.ts` | The schema 11 migration: every stored record in its current shape, and the refusal of older schemas |
@@ -464,12 +477,19 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `tests/client.spec.tsx`, `tests/navigation.spec.ts`, `tests/controls.spec.tsx` | The client plugin's registration and polling, Session navigation and route memory, the local controls, and the panel's imports, which have no cycle |
 | `tests/panel-overview.spec.tsx`, `panel-source.spec.tsx`, `panel-trigger.spec.tsx`, `panel-eval.spec.tsx`, `panel-execution.spec.tsx` | Each page of the panel, against a fake management API answered by route |
 | `tests/panel-settings.spec.tsx`, `panel-prompts.spec.tsx`, `panel-deployment.spec.tsx`, `panel-panel.spec.tsx` | The settings groups, drafts and history, the prompts, the Deployment page, and the panel's search, glossary and route memory |
+| `tests/panel-secrets.spec.tsx` | 浏览器凭据输入、显式删除、只在内存保留替换值，以及旧草稿清理 |
 | `tests/draft.spec.ts`, `tests/prompt-config.spec.ts`, `tests/markdown.spec.ts`, `tests/marks.spec.ts` | Draft states, merges and the save bar's line; the prompt configuration by section and the line diff; the Markdown subset and its links; the mark of every state the views classify |
 | `tests/locales.spec.ts`, `tests/styles.spec.ts` | The copy in both languages, the stylesheet |
 | `tests/class-docs.spec.ts` | Every class in `src` has a JSDoc block before it |
 | `tests/docs.spec.ts` | Numbered documents link only to earlier ones, every local link resolves, no document has merge conflict markers, and this document's tables list every module and every test |
 | `tests/devlog.spec.ts`, `tests/guard.spec.ts`, `tests/reliability.spec.ts`, `tests/review-gate.spec.ts`, `tests/watchdog.spec.ts`, `tests/worktree-cleanup.spec.ts` | Devlog persistence, runtime guards, reliability checks, review gate, watchdog and worktree cleanup |
 | `tests/dingtalk.spec.ts`, `tests/gitea.spec.ts`, `tests/gitea-cancel.spec.ts`, `tests/repository-origin.spec.ts`, `tests/sessions-skills.spec.ts` | DingTalk Source, Gitea strategy & cancellation, repository origin isolation, and dynamic Source skill registration |
+| `tests/repository-isolation.spec.ts` | 仓库范围内的事件、Thread、PR 与状态隔离，以及 schema 13 只迁移有证据历史的边界 |
+| `tests/execution-origin-migration.spec.ts` | 旧工单从历史配置和触发冻结执行身份，无法识别的 IM 工作区禁止自动复用 |
+| `tests/execution-boundaries.spec.ts` | 初次派工、投递、恢复与工作区复用时的仓库身份和 Git 配置检查 |
+| `tests/gitea/api.spec.ts` | CI 状态与评论分页、同一 context 最新状态归并，以及跨分页取消 |
+| `tests/gitea/poll.spec.ts` | 通知失败隔离、持久重试、各观察流启用基线与取消后游标不前移 |
+| `tests/gitea/upgrade.spec.ts` | schema 13 为已启用的旧观察流继承停机窗口，保留新增启用类型、站点及子路径边界 |
 
 `tests/fixtures/` holds what several tests share: `host.ts`, a simulated DeepSeek Harness host; `panel-server.ts` and `panel.tsx`, the fake management API and the panel around a page; `deployment.ts`, a resolved deployment; `git.ts`, the environment of every git the tests start, which names no repository; and `async.ts`.
 
@@ -500,7 +520,7 @@ A generated column is computed from its row's JSON and is empty outside its set,
 | Prompt versions | `prompt-revision`, `prompt-version:<n>` |
 | Main Session | `master-id` |
 | Session prompt history | `session-prompts:<session id>` |
-| Source state | Read positions such as `github-cursor:<number>`, PR CI fingerprints and seen Feishu-topic messages; keys begin with the kind or `thread-` plus a Thread key |
+| Source state | GitHub 使用 `repository-state:<identity>:` 范围内的游标、重试和 CI 基线；Gitea 按站点与仓库保存通知和独立观察流状态；飞书保留主题已读位置。旧无范围状态仅在迁移证据充分时复制 |
 | Display names | `source-labels:<source id>` |
 
 Dismissal is stored on its Decision. Input text is rendered from the Ticket when read, so neither needs a separate key-value record.
@@ -509,7 +529,7 @@ Read caches use bounded in-memory `TextCache` instances and are lost on restart.
 
 Nothing deletes old records yet, so these grow without bound: the `trigger`, `disposition` and `decision` rows; ended Tickets and their Threads; the outbox's receipts; and in `kv`, every saved settings revision and prompt version, the prompt revisions each Session worked under, and the Sources' records per Thread and per Issue or pull request.
 
-`SCHEMA_VERSION` only increases. A database of a newer version refuses to start; `src/app/migration.ts` upgrades a database of the pre-release schema 10 once, at start, and refuses an older one.
+`SCHEMA_VERSION` 只递增，当前为 13。数据库版本高于程序支持范围时拒绝启动；schema 10 至 12 分别由迁移模块在启动事务内逐步升级。仓库命名空间和执行身份只根据旧触发及配置历史证据迁移，无证据历史保留并禁止自动执行。
 
 ## Model-facing interfaces
 

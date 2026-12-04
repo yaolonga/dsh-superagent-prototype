@@ -318,7 +318,13 @@ export interface Ticket {
  * Thread closed; the ticket then ends unless its work has not finished (see `Tickets.unfinished`).
  */
 export interface Follow { thread: string; own: boolean; closed?: { at: string; outcome: 'merged' | 'closed' } }
-export interface Execution { name: string; directory: string; assignment: string }
+/** Immutable identity of the repository an execution was accepted to work on, independent of its receiving Source. */
+export interface ExecutionRepository { provider: 'github' | 'gitea'; baseUrl?: string; repository: string }
+export interface Execution {
+  name: string; directory: string; assignment: string
+  /** Null marks legacy execution whose repository cannot be established safely; it must not resume automatically. */
+  repositoryOrigin?: ExecutionRepository | null
+}
 
 /** Whether a ticket is open: it has not ended. */
 export const liveTicket = (ticket: Pick<Ticket, 'ended'>): boolean => !ticket.ended

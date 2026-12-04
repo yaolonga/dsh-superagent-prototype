@@ -106,30 +106,47 @@ export async function writeEnvironment(deployment: Pick<Deployment, 'stateDir' |
 
   let credentialSection: string[]
   if (useGitea) {
-    // Credentials are keyed by host origin, while SSH rewriting must retain a
-    // self-hosted deployment's path prefix (for example `/gitea`).
-    const origin = new URL(gitea.baseUrl).origin
+    // Both helper lookup and its response are limited to this repository, including deployment subpaths.
+    const site = new URL(gitea.baseUrl)
+    const origin = site.origin
     const rewriteBase = gitea.baseUrl.replace(/\/+$/, '')
     const host = new URL(gitea.baseUrl).host
+    const repositoryPath = [site.pathname.replace(/^\/+|\/+$/g, ''), deployment.repository].filter(Boolean).join('/')
     const helperPath = join(dir, 'git-credential-forge')
     await shim('git-credential-forge', [
-      `if [ "$1" = "get" ]; then`,
-      `  printf 'username=%s\\npassword=%s\\n' ${shellQuote(gitea.login)} ${shellQuote(gitea.token)}`,
-      'fi',
+      '[ "$1" = "get" ] || exit 0',
+      'protocol= host= path=',
+      'while IFS= read -r line && [ -n "$line" ]; do',
+      '  case "$line" in protocol=*) protocol=${line#protocol=};; host=*) host=${line#host=};; path=*) path=${line#path=};; esac',
+      'done',
+      `[ "$protocol" = ${shellQuote(site.protocol.slice(0, -1))} ] && [ "$host" = ${shellQuote(host)} ] || exit 0`,
+      `case "$path" in ${shellQuote(repositoryPath)}|${shellQuote(`${repositoryPath}.git`)}) ;; *) exit 0;; esac`,
+      `printf 'username=%s\\npassword=%s\\n' ${shellQuote(gitea.login)} ${shellQuote(gitea.token)}`,
     ].join('\n'))
     await shim('gitea-api', [
-      'method=${1:?method required}',
-      'endpoint=${2:?endpoint required}',
-      'body=${3:-}',
-      `url=${shellQuote(`${gitea.baseUrl.replace(/\/+$/, '')}/api/v1`)}/"$endpoint"`,
-      'if [ -n "$body" ]; then',
-      `  exec curl -fsS -X "$method" -H ${shellQuote(`Authorization: token ${gitea.token}`)} -H "Content-Type: application/json" -d "$body" "$url"`,
-      'else',
-      `  exec curl -fsS -X "$method" -H ${shellQuote(`Authorization: token ${gitea.token}`)} "$url"`,
-      'fi',
+      // The program and its credential travel through stdin, never argv or a credential-shaped worker variable.
+      `exec ${shellQuote(process.execPath)} - "$@" <<'DSH_GITEA_REQUEST'`,
+      `const token = ${JSON.stringify(gitea.token)};`,
+      `const base = ${JSON.stringify(`${gitea.baseUrl.replace(/\/+$/, '')}/api/v1/`)};`,
+      'const [method, endpoint, body] = process.argv.slice(2);',
+      'const fail = error => { console.error(String(error.message ?? error).split(token).join("[redacted]")); process.exitCode = 1; };',
+      'async function request() {',
+      '  if (!method || !endpoint) throw new Error("usage: gitea-api METHOD ENDPOINT [JSON]");',
+      '  if (/^[a-z]+:|^\\/|(?:^|\\/)\\.\\.(?:\\/|$)/i.test(endpoint)) throw new Error("Expected a relative Gitea API endpoint");',
+      '  const target = new URL(endpoint, base);',
+      '  if (!target.href.startsWith(base)) throw new Error("Expected a relative Gitea API endpoint");',
+      '  const response = await fetch(target, { method, redirect: "error",',
+      '    headers: { Authorization: `token ${token}`, ...(body ? { "Content-Type": "application/json" } : {}) },',
+      '    ...(body ? { body } : {}), signal: AbortSignal.timeout(30000) });',
+      '  const text = await response.text();',
+      '  if (!response.ok) throw new Error(`Gitea API ${response.status}: ${text.slice(0, 300)}`);',
+      '  process.stdout.write(text.split(token).join("[redacted]"));',
+      '}',
+      'request().catch(fail);',
+      'DSH_GITEA_REQUEST',
     ].join('\n'))
     credentialSection = [
-      `[credential "${origin}"]`, `\thelper = ${gitQuote(helperPath)}`,
+      `[credential "${origin}"]`, '\tuseHttpPath = true', `\thelper = ${gitQuote(helperPath)}`,
       `[url "${rewriteBase}/"]`, `\tinsteadOf = git@${host}:`, `\tinsteadOf = ssh://git@${host}/`,
     ]
   } else {

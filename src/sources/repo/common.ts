@@ -1,7 +1,9 @@
 /** Shared repository helpers for CI check snapshots, thread naming, and idempotent reply markers across GitHub, Gitea, and future forges. */
 import { key, type ThreadFact } from '../../core/index.ts'
 import { sameName } from '../../infra/text.ts'
-import { KV, record } from '../../kv.ts'
+import { record } from '../../kv.ts'
+import { githubState } from './github/state.ts'
+import { repoOriginOf } from './identity.ts'
 import { ciTrigger, repoThreadId, SOURCE, type ForgeOrigin } from './github/trigger.ts'
 import type { Pull } from './github/pull.ts'
 import type { SourceContext } from '../host.ts'
@@ -60,7 +62,7 @@ export async function reconcilePullCi(
   const fingerprint = key(JSON.stringify(snapshot))
   const stateKey = origin?.provider === 'gitea'
     ? record<{ fingerprint: string; revision: number }>(`gitea-ci:${key(origin.baseUrl ?? '', origin.repository ?? '', String(number))}`)
-    : KV.github.ci(number)
+    : githubState(origin ?? repoOriginOf(ctx.deployment)).ci(number)
   const previous = ctx.state.get(stateKey)
   const threadId = repoThreadId(number, origin)
   if (previous?.fingerprint === fingerprint) {

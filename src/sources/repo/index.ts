@@ -12,7 +12,7 @@ import { repoThreadId, SOURCE } from './github/trigger.ts'
 import { health, sourceContext, type Health, type SourceContext } from '../host.ts'
 import type { Localized, SourceKind } from '../kind.ts'
 import { pause } from '../poll.ts'
-import { repoOriginOf, sameRepoOrigin } from './identity.ts'
+import { repoOriginOf, sameRepoOrigin, triggerOriginOf } from './identity.ts'
 
 export const RepositoryConfigSchema = GithubAccountsSchema.extend({
   pollSeconds: z.number().int().min(60).max(3600).default(60),
@@ -89,7 +89,7 @@ export const repositoryKind: SourceKind<RepositoryConfig> = {
     },
     {
       key: 'token',
-      type: 'text',
+      type: 'secret',
       visibleWhen: { field: 'provider', equals: 'gitea' },
       label: { zh: '访问令牌', en: 'Access Token' },
       placeholder: { zh: '输入具备仓库读写权限的 Personal Access Token', en: 'Enter Personal Access Token with repository read/write access' },
@@ -156,16 +156,12 @@ export const repositoryKind: SourceKind<RepositoryConfig> = {
       },
     },
   ],
-  scope: ({ meta }, config) => {
-    const row = scopeOf(meta)
-    const event = meta.origin && typeof meta.origin === 'object' ? meta.origin as Record<string, unknown> : undefined
+  scope: (trigger, config) => {
+    const row = scopeOf(trigger.meta)
     const current = repoOriginOf(config)
-    const incoming = event && (event.provider === 'github' || event.provider === 'gitea')
-      ? repoOriginOf({ provider: event.provider, baseUrl: typeof event.baseUrl === 'string' ? event.baseUrl : undefined, repository: typeof event.repository === 'string' ? event.repository : undefined })
-      : undefined
-    // A Gitea deployment must never admit legacy metadata-less GitHub events: their repository identity is unknown.
-    // GitHub keeps accepting legacy events because its canonical public host is stable and source-compatible.
-    const listened = incoming ? sameRepoOrigin(incoming, current) : current.provider === 'github'
+    const incoming = triggerOriginOf({ ...trigger, source: trigger.source ?? SOURCE })
+    // Legacy events need retained URL evidence; a source label alone never identifies a repository.
+    const listened = incoming && sameRepoOrigin(incoming, current)
     if (!listened) return { listened: false, reason: 'repositoryOriginMismatch' }
     return { listened: true, observed: row !== undefined && config[OBSERVED[row]], ...(row ? { row } : {}) }
   },

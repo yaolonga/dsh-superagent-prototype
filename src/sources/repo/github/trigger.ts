@@ -11,41 +11,50 @@ export interface ForgeOrigin {
   repository?: string
 }
 
+function publicGithubOrigin(url?: string | null): ForgeOrigin | undefined {
+  if (!url) return undefined
+  const match = /^https:\/\/(?:github\.com\/|api\.github\.com\/repos\/)([^/]+\/[^/]+)\//i.exec(url)
+  return match ? { provider: 'github', repository: match[1] } : undefined
+}
+
 /** Metadata kept on repository triggers so admission can reject an event from a previous deployment. */
 export function originMeta(origin?: ForgeOrigin): Record<string, unknown> {
-  // GitHub's public host and source name already identify its origin; retain the legacy shape for stored triggers.
-  return origin?.provider === 'gitea'
+  return origin
     ? { origin: { provider: origin.provider, ...(origin.baseUrl ? { baseUrl: origin.baseUrl } : {}), ...(origin.repository ? { repository: origin.repository } : {}) } }
     : {}
 }
 
 export function repoThreadId(numberOrBranch: number | string, origin?: ForgeOrigin): string {
   if (origin?.provider === 'gitea') {
-    return `gitea:${origin.baseUrl ? new URL(origin.baseUrl).href.replace(/\/$/, '') : ''}:${origin.repository ?? ''}:${numberOrBranch}`
+    return `gitea:${origin.baseUrl ? new URL(origin.baseUrl).href.replace(/\/$/, '') : ''}:${origin.repository?.toLowerCase() ?? ''}:${numberOrBranch}`
   }
+  if (origin?.repository) return `github:https://github.com:${origin.repository.toLowerCase()}:${numberOrBranch}`
   return String(numberOrBranch)
 }
 
 /** Returns a numeric Thread address only when it belongs to the requested repository origin. */
 export function repoThreadNumber(threadId: string, origin: ForgeOrigin): number | undefined {
-  const prefix = origin.provider === 'gitea'
-    ? `gitea:${origin.baseUrl ? new URL(origin.baseUrl).href.replace(/\/$/, '') : ''}:${origin.repository ?? ''}:`
-    : ''
-  const number = origin.provider === 'github'
-    ? /^\d+$/.test(threadId) ? threadId : undefined
-    : threadId.startsWith(prefix) ? threadId.slice(prefix.length) : undefined
+  if (!origin.repository) return undefined
+  const site = origin.provider === 'gitea' ? origin.baseUrl ? new URL(origin.baseUrl).href.replace(/\/$/, '') : '' : 'https://github.com'
+  const prefix = `${origin.provider}:${site}:`
+  if (!threadId.startsWith(prefix)) return undefined
+  const rest = threadId.slice(prefix.length)
+  const separator = rest.indexOf(':')
+  if (separator < 0 || !sameName(rest.slice(0, separator), origin.repository)) return undefined
+  const number = rest.slice(separator + 1)
   return number && /^\d+$/.test(number) ? Number(number) : undefined
 }
 
 function originKeyPrefix(kind: string, origin?: ForgeOrigin): string[] {
   if (origin?.provider === 'gitea') {
-    return [`gitea-${kind}`, origin.baseUrl ?? '', origin.repository ?? '']
+    return [`gitea-${kind}`, origin.baseUrl ?? '', origin.repository?.toLowerCase() ?? '']
   }
+  if (origin?.repository) return [`github-${kind}`, 'https://github.com', origin.repository.toLowerCase()]
   return [`github-${kind}`]
 }
 
 /** Repository reply address carrying platform, host, and repository identity so cross-provider replies never misroute. */
-export const githubChannel = (number: number, url?: string, origin?: ForgeOrigin): ChannelRef => ({
+export const githubChannel = (number: number, url?: string, origin = publicGithubOrigin(url)): ChannelRef => ({
   source: SOURCE,
   thread: `${SOURCE}:${repoThreadId(number, origin)}`,
   address: {
@@ -123,6 +132,7 @@ export function commentTrigger(
   agent: string,
   origin?: ForgeOrigin,
 ): Trigger {
+  origin ??= publicGithubOrigin(comment.html_url ?? ref.url)
   const at = comment.updated_at ?? comment.submitted_at ?? comment.created_at ?? new Date().toISOString()
   const version = comment.updated_at ?? comment.submitted_at ?? ''
   const threadId = repoThreadId(ref.number, origin)
@@ -141,6 +151,7 @@ export function commentTrigger(
  * The ID is the same as when Issue bodies were stored previously, so already-stored bodies are not ingested again.
  */
 export function issueTrigger(issue: Opened, agent: string, origin?: ForgeOrigin): Trigger {
+  origin ??= publicGithubOrigin(issue.html_url)
   const body = issue.body ?? ''
   const threadId = repoThreadId(issue.number, origin)
   return { id: key(...originKeyPrefix('issue', origin), String(issue.number)), source: SOURCE,
@@ -154,15 +165,18 @@ export function issueTrigger(issue: Opened, agent: string, origin?: ForgeOrigin)
  * PR and Issue numbers share one sequence in GitHub and never collide, so this reuses `issueTrigger`'s `github-issue` ID format.
  */
 export function pullTrigger(pull: Opened, agent: string, origin?: ForgeOrigin): Trigger {
+  origin ??= publicGithubOrigin(pull.html_url)
   return { ...issueTrigger(pull, agent, origin), meta: { number: pull.number, isPr: true, prAuthor: pull.user.login, kind: 'pull', ...originMeta(origin) } }
 }
 /** Builds a trigger for a default-branch CI transition; default-branch CI has no person to reply to, so it has no `channel`. */
 export function branchCiTrigger(branch: string, sha: string, revision: number, summary: string, url: string, origin?: ForgeOrigin): Trigger {
+  origin ??= publicGithubOrigin(url)
   return { id: key(...originKeyPrefix('ci', origin), `branch:${branch}`, String(revision)), source: SOURCE,
     threads: [{ source: SOURCE, id: repoThreadId(`ci:${branch}`, origin) }], actor: { source: SOURCE, id: '' }, human: false, at: new Date().toISOString(),
     text: summary, url, meta: { ci: true, branch, sha, revision, ...originMeta(origin) } }
 }
 export function ciTrigger(pr: { number: number; html_url: string; user: { login: string } }, revision: number, summary: string, origin?: ForgeOrigin): Trigger {
+  origin ??= publicGithubOrigin(pr.html_url)
   const threadId = repoThreadId(pr.number, origin)
   return { id: key(...originKeyPrefix('ci', origin), String(pr.number), String(revision)), source: SOURCE, threads: [{ source: SOURCE, id: threadId }],
     actor: { source: SOURCE, id: '' }, human: false, at: new Date().toISOString(),

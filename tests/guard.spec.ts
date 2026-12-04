@@ -1,6 +1,6 @@
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { defaultCredentialPaths, guardAllowPaths, guardDecision } from '../src/app/guard.ts'
+import { defaultCredentialPaths, repositoryCredentialPaths, guardAllowPaths, guardDecision } from '../src/app/guard.ts'
 
 const ENV = { HOME: '/home/op', DSH_HOME: '/home/op/.dsh' }
 const STATE_DIR = '/home/op/.dsh/state/superagent'
@@ -19,6 +19,34 @@ function baseCfg(overrides: Partial<Parameters<typeof guardDecision>[1]> = {}) {
 }
 
 describe('guardDecision', () => {
+  it('blocks credential-export commands for workers, orchestrators and nested shell calls', () => {
+    const denied = [
+      "printf 'protocol=https\\nhost=git.example.com\\n\\n' | git credential fill",
+      'git -C repo credential fill', 'git --no-pager credential fill',
+      'git-credential-forge get', '/usr/lib/git-core/git-credential-store get',
+      "sh -c 'git credential fill'", 'git cre"dential" fill', 'g\\it credential fill',
+      'gh auth token', 'gh auth git-credential get', 'gh auth status --show-token',
+      '& "C:\\Program Files\\Git\\cmd\\git.exe" credential fill',
+    ]
+    for (const role of ['worker', 'orchestrator'] as const) {
+      for (const command of denied) {
+        expect(guardDecision({ name: 'bash', arguments: { command, timeoutMs: 1000 }, role, cwd: WORKTREE }, baseCfg()), command).toContain('credentials')
+      }
+      for (const command of ['git fetch origin', 'git push origin HEAD', 'gh auth status', 'gitea-api GET user',
+        'git commit -m "Fix credential handling"', 'git grep credential src', 'git log --grep credential',
+        'git diff -- credential', 'echo "git credential fill"']) {
+        expect(guardDecision({ name: 'bash', arguments: { command, timeoutMs: 1000 }, role, cwd: WORKTREE }, baseCfg()), command).toBeUndefined()
+      }
+    }
+  })
+  it('keeps repository helper credentials out of model reads while allowing the named API command', () => {
+    const cfg = baseCfg({ credentialPaths: [...defaultCredentialPaths(ENV, path.posix), ...repositoryCredentialPaths(STATE_DIR, path.posix)] })
+    for (const role of ['worker', 'orchestrator'] as const) {
+      expect(guardDecision({ name: 'read', arguments: { path: `${STATE_DIR}/worker-bin/gitea-api` }, role, cwd: WORKTREE }, cfg)).toContain('credential')
+      expect(guardDecision({ name: 'bash', arguments: { command: `cat ${STATE_DIR}/worker-bin/git-credential-forge`, timeoutMs: 1000 }, role, cwd: WORKTREE }, cfg)).toContain('credential')
+      expect(guardDecision({ name: 'bash', arguments: { command: 'gitea-api GET repos/team/demo/pulls', timeoutMs: 1000 }, role, cwd: WORKTREE }, cfg)).toBeUndefined()
+    }
+  })
   it('blocks credential reads and writes across file tools, bash, globs, and recursive commands', () => {
     const cfg = baseCfg()
     expect(guardDecision({ name: 'read', arguments: { file_path: '/home/op/.dsh/.credentials.yaml' }, role: 'worker', cwd: WORKTREE }, cfg))

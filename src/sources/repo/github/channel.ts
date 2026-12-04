@@ -24,6 +24,7 @@ export async function sendGithub(host: Pick<SourceContext, 'commands'>, message:
   const addr = message.channel.address
   if (addr.provider && addr.provider !== 'github') return 'gone'
   if (addr.repository && !sameName(addr.repository, repository)) return 'gone'
+  if (!addr.repository && !githubAddress(addr.url ?? '', repository)) return 'gone'
   const number = Number(addr.number)
   if (!number) throw new Error('Missing GitHub reply target')
   const marker = replyMarker(message.id)

@@ -7,7 +7,7 @@ import { readGiteaPull } from '../gitea/pull.ts'
 import type { SourceContext } from '../../host.ts'
 import { githubPage, repoThreadId, repoThreadNumber, SOURCE, UserSchema, type ForgeOrigin } from './trigger.ts'
 import { normalizeForgeBaseUrl } from '../provider.ts'
-import { repoOriginOf, sameRepoOrigin } from '../identity.ts'
+import { repoOriginOf, sameRepoOrigin, triggerOriginOf } from '../identity.ts'
 
 const PullSchema = z.looseObject({
   title: z.string().optional(), state: z.string(), html_url: z.string(), user: UserSchema,
@@ -24,8 +24,8 @@ const pullNumber = (thread: string): number | undefined => {
   if (!thread.startsWith(`${SOURCE}:`)) return undefined
   const rest = thread.slice(SOURCE.length + 1)
   if (/^\d+$/.test(rest)) return Number(rest)
-  const giteaMatch = /^gitea:.*:(\d+)$/.exec(rest)
-  return giteaMatch ? Number(giteaMatch[1]) : undefined
+  const scopedMatch = /^(?:gitea|github):.*:(\d+)$/.exec(rest)
+  return scopedMatch ? Number(scopedMatch[1]) : undefined
 }
 export const pullsOf = (ticket: Pick<Ticket, 'follows'>, open = false, origin?: ForgeOrigin): number[] =>
   (ticket.follows ?? []).filter(item => !open || !item.closed).flatMap(item => {
@@ -56,13 +56,19 @@ export function claimPull(ctx: SourceContext, ticketId: string, pr: Pull): strin
   const ticket = ctx.tickets.get(ticketId)
   if (!ticket || !liveTicket(ticket)) return 'Ticket ended because its PR was closed'
   const source = ctx.triggers.get(ticket.origin.triggerId)
+  const currentOrigin = originOf(ctx.deployment)
+  const executionOrigin = ticket.execution && 'repositoryOrigin' in ticket.execution
+    ? ticket.execution.repositoryOrigin as ForgeOrigin | null : undefined
+  const sourceOrigin = source && triggerOriginOf(source)
+  const frozen = executionOrigin === null ? undefined : executionOrigin ?? sourceOrigin
+  if (!frozen || !sameRepoOrigin(frozen, currentOrigin)) return 'Ticket belongs to a different or unidentified repository deployment'
   const started = source?.source === SOURCE && source.meta.isPr === true && source.meta.number === pr.number
+    && sameRepoOrigin(sourceOrigin, currentOrigin)
   const opened = agentPull(pr, ctx.deployment) && ticketBranch(ticket, pr.head.ref)
   if (!started && !opened) {
     const { login } = ctx.deployment.github
     return `PR does not belong to this ticket: use the source PR or a PR by ${login} from a branch whose last path segment is DSH_SUPERAGENT_NAME; omit pr_number when no PR exists`
   }
-  const currentOrigin = originOf(ctx.deployment)
   const owner = ctx.tickets.open().find(item => pullsOf(item, true, currentOrigin).includes(pr.number))
   if (owner && owner.id !== ticketId) return 'PR already belongs to another active ticket'
   const expectedKey = pullThreadKey(ctx, pr.number)
@@ -80,7 +86,14 @@ export async function observePull(ctx: SourceContext, pr: Pull): Promise<boolean
   const ended = pr.state === 'closed' || !!pr.merged
   if (ended) closePull(ctx, pr)
   else {
-    const candidates = agentPull(pr, ctx.deployment) ? ctx.tickets.open().filter(ticket => ticketBranch(ticket, pr.head.ref)) : []
+    const currentOrigin = originOf(ctx.deployment)
+    const candidates = agentPull(pr, ctx.deployment) ? ctx.tickets.open().filter(ticket => {
+      const frozen = ticket.execution && 'repositoryOrigin' in ticket.execution
+        ? ticket.execution.repositoryOrigin as ForgeOrigin | null : undefined
+      const source = ctx.triggers.get(ticket.origin.triggerId)
+      const origin = frozen === null ? undefined : frozen ?? (source && triggerOriginOf(source))
+      return sameRepoOrigin(origin, currentOrigin) && ticketBranch(ticket, pr.head.ref)
+    }) : []
     const ticket = candidates.length === 1 ? candidates[0]! : undefined
     const expectedKey = pullThreadKey(ctx, pr.number)
     // A PR the ticket followed until it closed, and that is open again, is followed again.

@@ -39,6 +39,39 @@ const NO_WAIT = 'Reports, follow_up notices, new candidates and a background job
 const DEFAULT_WAIT = 'This shell waits up to 60 seconds by default: pass timeoutMs of at most 30000, or run_in_background, '
   + 'as a waiting step holds back new candidates.'
 const NO_CREDENTIAL = 'DSH credential files (.credentials.yaml, .env, liveshare) cannot be read or modified by any Session.'
+const NO_CREDENTIAL_EXPORT = 'Repository credentials cannot be queried or exported by a Session; use normal git fetch/push or the repository API commands.'
+
+/** Git and gh can print their credential helpers' secrets without reading a protected file directly. */
+function exportsCredential(command: string): boolean {
+  const words = (command.match(/(?:[^\s;&|()<>`'"\\]+|\\.|"(?:[^"\\]|\\.)*"|'[^']*')+|[;&|()<>`\n]/g) ?? [])
+    .map(word => word.replace(/['"]/g, ''))
+  const takesValue = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--exec-path', '--config-env', '--super-prefix', '-R', '--repo'])
+  const subcommand = (index: number) => {
+    while (words[index]?.startsWith('-')) {
+      const option = words[index++]!
+      if (takesValue.has(option)) index++
+      if (option === '--') break
+    }
+    return index
+  }
+  for (let index = 0; index < words.length; index++) {
+    const word = words[index]!
+    const names = [word.split(/[\\/]/).at(-1)!, word.replace(/\\(?=[A-Za-z-])/g, '')]
+    if (names.some(name => /^git-credential-[\w-]+(?:\.exe)?$/i.test(name))) return true
+    if (names.some(name => /^git(?:\.exe)?$/i.test(name))) {
+      const at = subcommand(index + 1)
+      if (/^credential(?:-[\w-]+)?$/i.test(words[at] ?? '')) return true
+    }
+    if (names.some(name => /^gh(?:\.exe)?$/i.test(name))) {
+      const at = subcommand(index + 1)
+      if (words[at] === 'auth' && (['token', 'git-credential'].includes(words[at + 1] ?? '')
+        || words[at + 1] === 'status' && words.slice(at + 2).includes('--show-token'))) return true
+    }
+    if (names.some(name => /^(?:[bd]a|z|fi)?sh(?:\.exe)?$/i.test(name)) && words[index + 1] === '-c'
+      && exportsCredential(words[index + 2] ?? '')) return true
+  }
+  return false
+}
 
 function asRecord(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
@@ -117,6 +150,11 @@ export function defaultCredentialPaths(env: Record<string, string | undefined> =
   const dshHome = env.DSH_HOME || (env.HOME ? P.join(env.HOME, '.dsh') : undefined)
   if (!dshHome) return []
   return [P.join(dshHome, '.credentials.yaml'), P.join(dshHome, '.env'), P.join(dshHome, 'liveshare')]
+}
+
+/** Host-generated repository credential carriers are executable helpers, never model-readable context files. */
+export function repositoryCredentialPaths(stateDir: string, P: typeof path = path): string[] {
+  return ['git-credential-forge', 'gitea-api'].map(name => P.join(stateDir, 'worker-bin', name))
 }
 
 /** Returns the guard allow-paths for `stateDir` (the Ticket execution root when it lives inside `stateDir`). */
@@ -239,6 +277,9 @@ export function guardDecision(call: GuardCall, cfg: GuardConfig): string | undef
   const env = { HOME: process.env.HOME, DSH_HOME: process.env.DSH_HOME, ...cfg.env }
   const P = cfg.pathImpl ?? path
   const cwd = effectiveCwd(call, env, P)
+
+  if ((call.name === 'bash' || call.name === 'pwsh') && typeof asRecord(call.arguments).command === 'string'
+    && exportsCredential(asRecord(call.arguments).command as string)) return NO_CREDENTIAL_EXPORT
 
   if (cfg.credentialPaths?.length && touchesCredential({ ...call, cwd }, cfg.credentialPaths, env, P)) {
     return NO_CREDENTIAL

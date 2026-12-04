@@ -34,10 +34,10 @@ export async function sendGitea(
   if (!number) throw new Error('Missing repository reply target')
   const marker = replyMarker(message.id)
   try {
-    const existing = await listGiteaIssueComments(gitea.baseUrl, gitea.token, repository, number)
+    const existing = await listGiteaIssueComments(gitea.baseUrl, gitea.token, repository, number, fetch, host.commands.signal)
     const normalized = existing.map(c => ({ author: c.user?.login ?? c.user?.username, body: c.body }))
     if (hasPostedComment(normalized, gitea.login, marker)) return 'sent'
-    await createGiteaIssueComment(gitea.baseUrl, gitea.token, repository, number, `${message.text}\n\n${marker}`)
+    await createGiteaIssueComment(gitea.baseUrl, gitea.token, repository, number, `${message.text}\n\n${marker}`, fetch, host.commands.signal)
     return 'sent'
   } catch (error) {
     if (error instanceof Error && /Gitea API (404|410)/.test(error.message)) return 'gone'

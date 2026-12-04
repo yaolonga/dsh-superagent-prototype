@@ -1,8 +1,10 @@
 /** Normalizes DingTalk Stream bot payloads (text, picture, richText, and replies) into domain Triggers. */
 import { key, threadKey, type ChannelRef, type Trigger } from '../../core/index.ts'
+import { family } from '../../kv.ts'
 import type { DingTalkBotMessage, DingTalkMessageContent, DingTalkRepliedMessage } from './client.ts'
 
 export const SOURCE = 'dingtalk'
+export const dingtalkReplyThreadKey = family<string, [msgId: string]>('dingtalk-reply-thread:')
 
 /** Retained source message reference anchoring context reads. */
 export interface DingTalkRef {
@@ -71,13 +73,19 @@ function extractReplySummary(replied: DingTalkRepliedMessage | undefined): strin
 }
 
 /** Translates a DingTalk Stream bot message payload into a domain `Trigger`. */
-export function dingtalkTrigger(msg: DingTalkBotMessage): Trigger | undefined {
+export function dingtalkTrigger(
+  msg: DingTalkBotMessage,
+  resolveReplyThread?: (repliedMsgId: string) => string | undefined,
+): Trigger | undefined {
   if (!msg.msgId || !msg.conversationId) return undefined
   const actorId = msg.senderStaffId || msg.senderId || ''
   if (!actorId) return undefined
 
   const direct = msg.conversationType === '1'
-  const rootId = msg.repliedMsg?.msgId || msg.msgId
+  const mappedThread = msg.repliedMsg?.msgId ? resolveReplyThread?.(msg.repliedMsg.msgId) : undefined
+  const threadPrefix = `${SOURCE}:${msg.conversationId}:`
+  const mappedRoot = mappedThread?.startsWith(threadPrefix) ? mappedThread.slice(threadPrefix.length) : undefined
+  const rootId = mappedRoot || msg.repliedMsg?.msgId || msg.msgId
   const threadId = dingtalkThreadId(msg.conversationId, rootId)
   const addressed = direct ? 'direct' as const : msg.isInAtList ? 'mention' as const : undefined
   const text = extractContentText(msg.msgtype, msg.text, msg.content)

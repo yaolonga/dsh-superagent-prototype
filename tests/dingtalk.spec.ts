@@ -382,4 +382,35 @@ describe('DingTalk source', () => {
       await rm(dir, { recursive: true, force: true })
     }
   })
+
+  it('maps replies quoting a bot message back to the original DingTalk thread via processQueryKey', async () => {
+    const state = new Map<string, string>()
+    const replyFetch: typeof fetch = async (input) => {
+      const url = String(input)
+      if (url.endsWith('/oauth2/accessToken')) return new Response(JSON.stringify({ accessToken: 'tok1', expireIn: 7200 }), { status: 200 })
+      if (url.endsWith('/oToMessages/batchSend')) return new Response(JSON.stringify({ processQueryKey: 'bot_pqk_1' }), { status: 200 })
+      return new Response('err', { status: 500 })
+    }
+    const status = await sendDingTalkMessage({
+      id: 'out_map_1',
+      kind: 'reply',
+      text: 'Screenshots ready',
+      channel: { source: 'dingtalk', thread: 'dingtalk:cid_dm:user_m1', address: { conversationId: 'cid_dm', conversationType: '1', senderId: 'u1' } },
+    }, { clientId: 'app1', clientSecret: 'sec1' }, replyFetch, sentId => state.set(sentId, 'dingtalk:cid_dm:user_m1'))
+    expect(status).toBe('sent')
+    expect(state.get('bot_pqk_1')).toBe('dingtalk:cid_dm:user_m1')
+
+    const followUp = dingtalkTrigger({
+      msgId: 'user_m2',
+      conversationId: 'cid_dm',
+      conversationType: '1',
+      senderStaffId: 'u1',
+      msgtype: 'text',
+      text: { content: 'Also screenshot the whitelist page' },
+      repliedMsg: { msgId: 'bot_pqk_1', msgtype: 'markdown' },
+    }, id => state.get(id))!
+
+    expect(followUp.threads).toEqual([{ source: 'dingtalk', id: 'cid_dm:user_m1' }])
+    expect(followUp.meta.rootId).toBe('user_m1')
+  })
 })

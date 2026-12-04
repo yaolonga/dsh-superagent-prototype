@@ -30,6 +30,8 @@ export function bindDingTalkState(state: DingTalkStateReader | undefined): void 
   boundState = state
 }
 
+export const boundDingTalkState = (): DingTalkStateReader | undefined => boundState
+
 export function clearDingTalkHistory(): void {
   memoryChats.clear()
 }

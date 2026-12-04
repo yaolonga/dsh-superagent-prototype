@@ -205,6 +205,7 @@ async function postRobotMessage(
   msgParam: Record<string, unknown>,
   messageId: string,
   fetchImpl: FetchLike,
+  onSent?: (sentId: string) => void,
 ): Promise<'sent' | 'gone'> {
   const { conversationId, conversationType, senderId } = address
   const isDm = conversationType === '1'
@@ -230,7 +231,15 @@ async function postRobotMessage(
     }
     throw error
   }
-  if (res.ok) return 'sent'
+  if (res.ok) {
+    if (onSent) {
+      const data = await res.json().catch(() => undefined) as { processQueryKey?: string; messageId?: string } | undefined
+      for (const id of [data?.processQueryKey, data?.messageId]) {
+        if (typeof id === 'string' && id) onSent(id)
+      }
+    }
+    return 'sent'
+  }
   if (res.status === 404 || res.status === 410) return 'gone'
   const detail = await res.text()
   if (/conversation.*not.*exist|invalid.*conversation/i.test(detail)) return 'gone'
@@ -247,6 +256,7 @@ export async function sendDingTalkMessage(
   message: OutboundMessage,
   config: { clientId: string; clientSecret: string },
   fetchImpl: FetchLike = fetch,
+  onSent?: (sentId: string) => void,
 ): Promise<'sent' | 'gone'> {
   if (sentMessageIds.has(message.id)) return 'sent'
   const { conversationId, sessionWebhook } = message.channel.address
@@ -265,6 +275,7 @@ export async function sendDingTalkMessage(
       { title, text },
       message.id,
       fetchImpl,
+      onSent,
     )
     if (status === 'gone') return 'gone'
     rememberSent(message.id)

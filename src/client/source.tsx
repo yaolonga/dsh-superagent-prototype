@@ -24,6 +24,11 @@ function SourceCard({ source }: { source: SourceView }) {
   const changed = (key: string) => String(value.config[key] ?? '') !== String(saved.config[key] ?? '')
   // Saving a modified setup-sensitive field restarts dsh-superagent, interrupting running Assignments.
   const restarts = draft.dirty && source.restarts.some(changed)
+  const repoSwitched = draft.dirty && source.id === 'github' && (changed('provider') || changed('baseUrl') || changed('repository'))
+  const saveStatus = [
+    repoSwitched ? t('repoSwitchWarning') : '',
+    restarts && running > 0 ? t('restartInterrupts', { count: running }) : '',
+  ].filter(Boolean).join(' ') || undefined
   const description = localized(t, source.description)
   // Hide derived facts for unsaved field edits until the new value is saved.
   const field = (spec: FieldSpec) => <SourceField key={spec.key} field={spec} value={value.config[spec.key]} saved={saved.config[spec.key]}
@@ -55,7 +60,7 @@ function SourceCard({ source }: { source: SourceView }) {
         <div className="dt-disclosure-body">{advanced.map(field)}</div>
       </DisclosureRow>}
     </Fields>
-    <SaveBar {...draft} status={restarts && running > 0 ? t('restartInterrupts', { count: running }) : undefined}
+    <SaveBar {...draft} status={saveStatus}
       onDiscard={draft.discard} />
   </form>
 }

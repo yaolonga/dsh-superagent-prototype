@@ -100,11 +100,12 @@ it('shows the account each CLI signs in as, and keeps a saved CLI on screen whil
   expect(github.textContent).toContain('当前账号 @agent-bot')
   const labels = () => [...github.querySelectorAll('label')].map(label => label.textContent)
   expect(labels()).toEqual(['托管平台', '监听的仓库', 'GitHub CLI'])
-  // Switching to Gitea hides GitHub CLI and shows only Gitea's fields.
+  // Switching to Gitea hides GitHub CLI and shows only Gitea's fields, with a repository-switch warning on save bar.
   await click('Gitea')
   expect(labels()).toEqual(['托管平台', '监听的仓库', '平台地址', '访问令牌'])
   expect(field<HTMLInputElement>('平台地址').placeholder).toBe('https://git.example.com')
   expect(field<HTMLInputElement>('访问令牌').placeholder).toContain('Personal Access Token')
+  expect(github.textContent).toContain(zh.repoSwitchWarning)
   await click('GitHub')
   expect(labels()).toEqual(['托管平台', '监听的仓库', 'GitHub CLI'])
   expect(field<HTMLInputElement>('监听的仓库').value).toBe('acme/widgets')

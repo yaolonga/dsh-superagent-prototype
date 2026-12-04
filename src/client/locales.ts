@@ -96,6 +96,7 @@ const TEXT = {
   resumeProcessing: ['恢复处理', 'Resume processing'],
   resumeProcessingConfirm: ['恢复后继续评估、派工和发送回复。', 'Resuming starts Evals, Assignments and replies again.'],
   restartInterrupts: ['保存会重启 dsh-superagent：{count} 个进行中的派工会中断，并带恢复说明重新开始。', 'Saving restarts dsh-superagent: {count} running Assignments stop and start again with a recovery note.'],
+  repoSwitchWarning: ['切换仓库来源后，原仓库未完成工单将暂停推进，原本地 worktree 不会自动迁移。', 'Switching repository source pauses unfinished tickets from the previous repository; existing local worktrees are not migrated.'],
   sourceOff: ['已关闭', 'Off'],
   executorWaitingSetup: ['执行器等待部署检查', 'Executor waiting for the deployment check'],
   // Header, search, and tabs

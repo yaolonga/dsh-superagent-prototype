@@ -1,7 +1,7 @@
 /** Unified repository source kind (`provider: 'github' | 'gitea' | ...`), strategy dispatch, and Cordis plugin entry. */
 import type { Context } from '@deepseek-ai/cordis'
 import { z } from 'zod'
-import { GithubAccountsSchema } from '../../deployment.ts'
+import { GithubAccountsSchema, resolveBaseBranch } from '../../deployment.ts'
 import { sameName } from '../../infra/text.ts'
 import { FORGE_OPTIONS, normalizeForgeBaseUrl } from './provider.ts'
 import { pollGiteaRound } from './gitea/index.ts'
@@ -96,6 +96,17 @@ export const repositoryKind: SourceKind<RepositoryConfig> = {
       hint: {
         zh: '具备仓库读写权限的 Personal Access Token。',
         en: 'Personal Access Token with repository read/write access.',
+      },
+    },
+    {
+      key: 'baseBranch',
+      type: 'text',
+      advanced: true,
+      label: { zh: '基准分支', en: 'Base branch' },
+      placeholder: { zh: '留空则沿用仓库默认分支（例如 dev）', en: 'Leave blank for repository default branch (e.g. dev)' },
+      hint: {
+        zh: 'PR 与分支 CI 检查的目标基准分支；也可以通过环境变量 DSH_SUPERAGENT_BASE_BRANCH 传入。留空则沿用仓库默认分支。',
+        en: 'Target base branch for PRs and branch CI checks (can also be set via DSH_SUPERAGENT_BASE_BRANCH). Leave blank to use the repository default branch.',
       },
     },
     {
@@ -261,6 +272,7 @@ export const repositoryKind: SourceKind<RepositoryConfig> = {
       { key: 'DSH_SUPERAGENT_GITHUB_NUMBER', description: { zh: '工单来源的 Issue 或 PR 编号；不是从代码库来时为空', en: 'Issue or PR number that started the ticket; empty otherwise' } },
       { key: 'DSH_SUPERAGENT_GITHUB_PR_HEAD', description: { zh: '工单来源 PR 的引用，写作 refs/pull/<n>/head', en: 'Pull request ref when started from a PR' } },
       { key: 'DSH_SUPERAGENT_GITEA_URL', description: { zh: 'Gitea 平台地址；仅在使用 Gitea 时有值', en: 'Gitea base URL when the repository platform is Gitea; empty otherwise' } },
+      { key: 'DSH_SUPERAGENT_BASE_BRANCH', description: { zh: 'PR 与分支 CI 的目标基准分支；为空时沿用仓库默认分支', en: 'Target base branch for PRs and branch CI; empty means repository default branch' } },
     ],
     values: ({ deployment, trigger }) => {
       const number = trigger?.threads[0]?.source === SOURCE ? Number(trigger.meta.number) || 0 : 0
@@ -271,6 +283,7 @@ export const repositoryKind: SourceKind<RepositoryConfig> = {
         DSH_SUPERAGENT_GITHUB_NUMBER: number ? String(number) : '',
         DSH_SUPERAGENT_GITHUB_PR_HEAD: number && trigger?.meta.isPr === true ? `refs/pull/${number}/head` : '',
         DSH_SUPERAGENT_GITEA_URL: deployment.provider === 'gitea' && deployment.gitea ? deployment.gitea.baseUrl : '',
+        DSH_SUPERAGENT_BASE_BRANCH: resolveBaseBranch(deployment.baseBranch),
       }
     },
   },

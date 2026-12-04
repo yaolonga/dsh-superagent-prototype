@@ -15,6 +15,7 @@ import { cursorAt, POLL_HORIZON_MS, pollThreads as pollEach } from '../../poll.t
 import { repoOriginOf, repositoryThreadNumber, sameRepoOrigin, triggerOriginOf } from '../identity.ts'
 import { repoThreadId } from './trigger.ts'
 import { z } from 'zod'
+import { resolveBaseBranch } from '../../../deployment.ts'
 
 export { commentTrigger, type GithubComment } from './trigger.ts'
 export {
@@ -148,7 +149,9 @@ async function readStream(ctx: SourceContext, round: Round, id: string, path: st
 /** Polls default-branch CI checks, emitting a trigger only when the set of failing checks changes after the initial baseline. */
 async function pollBranchCi(ctx: SourceContext, round: Round): Promise<void> {
   const commands = ctx.commands.withSignal(round.signal)
-  const { default_branch: branch } = await commands.api(z.looseObject({ default_branch: z.string() }), '')
+  const branch = resolveBaseBranch(ctx.deployment.baseBranch)
+    || (await commands.api(z.looseObject({ default_branch: z.string() }), '')).default_branch
+  if (!branch) return
   const head = await commands.api(z.looseObject({ sha: z.string() }), `commits/${encodeURIComponent(branch)}`)
   const snapshot = await pullChecks(commands, head.sha, round.tally)
   const previous = ctx.state.get(stateKeys(ctx).branchCi)

@@ -47,6 +47,7 @@ export function machineOf(config: DeploymentConfig): Machine {
 export const GithubAccountsSchema = z.object({
   provider: z.enum(['github', 'gitea']).default('github'),
   repository: z.string().trim().regex(/^([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)?$/, 'owner/name').default(''),
+  baseBranch: z.string().trim().default(''),
   cli: z.string().trim().default(''),
   baseUrl: z.string().trim().default(''),
   token: z.string().trim().default(''),
@@ -58,9 +59,15 @@ export const SETUP_FIELDS: Readonly<Record<string, readonly string[]>> = { githu
 export interface Deployment extends Machine {
   provider?: ForgeKind
   repository: string
+  baseBranch?: string
   github: { cli: string; login: string; noreply: string }
   gitea?: { baseUrl: string; token: string; login: string; noreply: string }
   feishu?: FeishuBot
+}
+
+/** Resolve the effective target base branch from source configuration or `DSH_SUPERAGENT_BASE_BRANCH`. */
+export function resolveBaseBranch(configured?: string): string {
+  return configured?.trim() || process.env.DSH_SUPERAGENT_BASE_BRANCH?.trim() || ''
 }
 export interface FeishuBot { cli: string; appId: string; brand: 'feishu' | 'lark'; botId: string; name: string }
 
@@ -130,8 +137,9 @@ export async function resolveDeployment(machine: Machine, github: unknown, probe
   const accounts = GithubAccountsSchema.parse(github ?? {})
   const remote = accounts.repository
   if (!remote) throw new SetupError('repositoryUnset')
+  const baseBranch = resolveBaseBranch(accounts.baseBranch)
   if (accounts.provider === 'gitea') {
-    return resolveGiteaDeployment(machine, remote, accounts.baseUrl, accounts.token, signal)
+    return { ...(await resolveGiteaDeployment(machine, remote, accounts.baseUrl, accounts.token, signal)), baseBranch }
   }
   if (!accounts.cli) throw new SetupError('agentCliUnset')
   let cli: string
@@ -146,7 +154,7 @@ export async function resolveDeployment(machine: Machine, github: unknown, probe
   if (!access) throw new SetupError('repositoryUnreported', { repository: remote })
   const repository = access.name
   if (access.push !== true) throw new SetupError('repositoryReadOnly', { account: agent.login, repository })
-  return { ...machine, provider: 'github', repository, github: { cli, login: agent.login, noreply: `${agent.id}+${agent.login}@users.noreply.github.com` } }
+  return { ...machine, provider: 'github', repository, baseBranch, github: { cli, login: agent.login, noreply: `${agent.id}+${agent.login}@users.noreply.github.com` } }
 }
 
 const AuthStatus = z.object({ appId: z.string().regex(/^cli_[A-Za-z0-9]+$/), brand: z.enum(['feishu', 'lark']).default('feishu'), identities: z.object({ bot: z.object({ status: z.string() }) }) })

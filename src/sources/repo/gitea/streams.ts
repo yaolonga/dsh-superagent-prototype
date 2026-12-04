@@ -6,6 +6,7 @@ import { cursorAt, POLL_HORIZON_MS } from '../../poll.ts'
 import { ciCounts, ciFact, ciFailures, ciSummary, nameRepoThread } from '../common.ts'
 import { branchCiTrigger, commentTrigger, issueTrigger, pullTrigger, repoThreadId, SOURCE, type ForgeOrigin } from '../github/trigger.ts'
 import type { RepositoryConfig } from '../index.ts'
+import { resolveBaseBranch } from '../../../deployment.ts'
 import { getGiteaBranchHead, getGiteaRepo, listGiteaIssues, listGiteaRepoComments, type GiteaComment, type GiteaIssue } from './client.ts'
 import { pullGiteaChecks } from './read.ts'
 import { giteaState, type StreamState } from './state.ts'
@@ -134,7 +135,8 @@ export async function pollGiteaBranchCi(round: GiteaRound): Promise<void> {
     ctx.state.set(key, previous && { revision: previous.revision })
     return
   }
-  const { default_branch: branch } = await getGiteaRepo(origin.baseUrl, token, origin.repository, fetch, signal)
+  const branch = resolveBaseBranch(round.config.baseBranch || ctx.deployment.baseBranch)
+    || (await getGiteaRepo(origin.baseUrl, token, origin.repository, fetch, signal)).default_branch
   if (!branch) return
   const head = await getGiteaBranchHead(origin.baseUrl, token, origin.repository, branch, fetch, signal)
   const sha = head.commit?.id

@@ -162,6 +162,25 @@ describe('Gitea observation activation', () => {
     expect(h.received).toHaveLength(1)
     expect(h.received[0]?.meta).toMatchObject({ branch: 'main', revision: 8 })
   })
+
+  it('polls configured baseBranch for branch CI instead of repository default_branch', async () => {
+    const h = harness({ observeCi: true, baseBranch: 'dev' })
+    let status = 'success'
+    const urls: string[] = []
+    mockGitea(url => {
+      urls.push(url.pathname)
+      if (url.pathname.endsWith('/notifications')) return Response.json([])
+      if (url.pathname.endsWith('/branches/dev')) return Response.json({ commit: { id: 'dev-sha' } })
+      if (url.pathname.endsWith('/statuses')) return Response.json([{ id: 1, context: 'build', status }])
+      throw new Error(`Unexpected request ${url}`)
+    })
+    await pollGiteaRound(h.ctx)
+    status = 'failure'
+    await pollGiteaRound(h.ctx)
+    expect(h.received).toHaveLength(1)
+    expect(h.received[0]?.meta).toMatchObject({ branch: 'dev' })
+    expect(urls.some(path => path.endsWith(`/repos/${REPO}`))).toBe(false)
+  })
 })
 
 describe('Gitea independent read retries', () => {

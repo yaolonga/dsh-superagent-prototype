@@ -232,6 +232,62 @@ describe('ticket directory check', () => {
     expect(error).toBeInstanceOf(CliError)
     expect(error).toMatchObject({ message: 'nope', exitCode: 3 })
   })
+  it('enforces configured baseBranch on gh pr create and gitea-api pull requests', async () => {
+    const fakeGh = join(dir, 'fake-gh.sh')
+    writeFileSync(fakeGh, '#!/bin/sh\nprintf "%s\\n" "$*"\n')
+    chmodSync(fakeGh, 0o755)
+    await writeEnvironment(testDeployment({
+      stateDir: dir,
+      provider: 'github',
+      baseBranch: 'dev',
+      github: { cli: fakeGh, login: 'bot', noreply: 'bot@users.noreply.github.com' },
+    }), [])
+    const gh = join(workerBin(dir), 'gh')
+    const ghEnv = workerEnv({ PATH: process.env.PATH, ...agentVariables(dir) })
+    expect((await exec('sh', [gh, 'pr', 'create', '--title', 'feat'], { env: ghEnv })).stdout.trim())
+      .toBe('pr create --title feat --base dev')
+    expect((await exec('sh', [gh, 'pr', 'create', '-B', 'dev', '--title', 'feat'], { env: ghEnv })).stdout.trim())
+      .toBe('pr create -B dev --title feat')
+    expect((await exec('sh', [gh, 'issue', 'list'], { env: ghEnv })).stdout.trim())
+      .toBe('issue list')
+    await expect(exec('sh', [gh, 'pr', 'create', '--base', 'main', '--title', 'feat'], { env: ghEnv }))
+      .rejects.toMatchObject({ stderr: expect.stringContaining('does not match configured base branch "dev"') })
+
+    const requests: { path: string; body: string }[] = []
+    const server = createServer(async (request, response) => {
+      let body = ''
+      for await (const chunk of request) body += String(chunk)
+      requests.push({ path: request.url!, body })
+      response.statusCode = 201
+      response.end('{"number":1}')
+    })
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    try {
+      const { port } = server.address() as { port: number }
+      await writeEnvironment(testDeployment({
+        stateDir: dir,
+        provider: 'gitea',
+        repository: 'team/demo',
+        baseBranch: 'dev',
+        gitea: { baseUrl: `http://127.0.0.1:${port}/forge`, token: 'tok', login: 'bot', noreply: 'bot@example.com' },
+      }), [])
+      const script = readFileSync(join(workerBin(dir), 'gitea-api'), 'utf8')
+      const [, program] = script.split(" <<'DSH_GITEA_REQUEST'\n")
+      const source = program!.slice(0, program!.lastIndexOf('\nDSH_GITEA_REQUEST'))
+      const call = (body: string) => {
+        const request = exec(process.execPath, ['-', 'POST', 'repos/team/demo/pulls', body])
+        request.child.stdin?.end(source)
+        return request
+      }
+      await call('{"title":"feat","head":"feature/a"}')
+      expect(JSON.parse(requests[0]!.body)).toEqual({ title: 'feat', head: 'feature/a', base: 'dev' })
+      await call('{"title":"feat","head":"feature/b","base":"dev"}')
+      expect(JSON.parse(requests[1]!.body)).toEqual({ title: 'feat', head: 'feature/b', base: 'dev' })
+      await expect(call('{"title":"feat","head":"feature/c","base":"main"}'))
+        .rejects.toMatchObject({ stderr: expect.stringContaining('does not match configured base branch "dev"') })
+      expect(requests).toHaveLength(2)
+    } finally { await new Promise<void>(resolve => server.close(() => resolve())) }
+  })
 })
 
 describe('the repository the host\'s environment names', () => {

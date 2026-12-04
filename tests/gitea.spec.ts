@@ -229,5 +229,11 @@ describe('ForgeProvider strategy & Gitea support', () => {
       config: cfg,
     })
     expect(envVals.DSH_SUPERAGENT_GITEA_URL).toBe('https://git.example.com')
+    expect(envVals.DSH_SUPERAGENT_BASE_BRANCH).toBe('')
+    const withBase = repositoryKind.environment!.values({
+      deployment: { stateDir: '/s', promptMaxChars: {} as never, admissionContextMaxPages: {} as never, admissionContextTimeoutMs: {} as never, provider: 'gitea', repository: 'a/b', baseBranch: 'dev', github: { cli: '', login: 'bot', noreply: '' }, gitea: { baseUrl: 'https://git.example.com', token: 'tok', login: 'bot', noreply: '' } },
+      config: cfg,
+    })
+    expect(withBase.DSH_SUPERAGENT_BASE_BRANCH).toBe('dev')
   })
 })

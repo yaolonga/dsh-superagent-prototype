@@ -1,7 +1,8 @@
 /** Unified repository source kind (`provider: 'github' | 'gitea' | ...`), strategy dispatch, and Cordis plugin entry. */
 import type { Context } from '@deepseek-ai/cordis'
 import { z } from 'zod'
-import { GithubAccountsSchema, resolveBaseBranch } from '../../deployment.ts'
+import { GithubAccountsSchema } from '../../deployment.ts'
+import { resolveBaseBranch } from '../../infra/base-branch.ts'
 import { sameName } from '../../infra/text.ts'
 import { FORGE_OPTIONS, normalizeForgeBaseUrl } from './provider.ts'
 import { pollGiteaRound } from './gitea/index.ts'

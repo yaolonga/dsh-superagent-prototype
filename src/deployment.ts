@@ -7,6 +7,7 @@ import s from '@deepseek-ai/schemastery'
 import { z } from 'zod'
 import type { SubprocessRuntime } from '@deepseek-ai/dsh-subprocess'
 import { runAsWorker, sameDirectory, withoutDirectory, workerBin } from './infra/environment.ts'
+import { resolveBaseBranch } from './infra/base-branch.ts'
 import { getGiteaRepo, getGiteaUser } from './sources/repo/gitea/client.ts'
 import { normalizeForgeBaseUrl, type ForgeKind } from './sources/repo/provider.ts'
 import { SetupError } from './setup.ts'
@@ -65,10 +66,7 @@ export interface Deployment extends Machine {
   feishu?: FeishuBot
 }
 
-/** Resolve the effective target base branch from source configuration or `DSH_SUPERAGENT_BASE_BRANCH`. */
-export function resolveBaseBranch(configured?: string): string {
-  return configured?.trim() || process.env.DSH_SUPERAGENT_BASE_BRANCH?.trim() || ''
-}
+export { resolveBaseBranch }
 export interface FeishuBot { cli: string; appId: string; brand: 'feishu' | 'lark'; botId: string; name: string }
 
 /** Resolve a command name or absolute path to an executable file, ignoring the worker shim directory. */

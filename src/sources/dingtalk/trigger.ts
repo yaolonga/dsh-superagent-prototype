@@ -1,10 +1,54 @@
 /** Normalizes DingTalk Stream bot payloads (text, picture, richText, and replies) into domain Triggers. */
 import { key, threadKey, type ChannelRef, type Trigger } from '../../core/index.ts'
-import { family } from '../../kv.ts'
+import { family, record, type Key } from '../../kv.ts'
 import type { DingTalkBotMessage, DingTalkMessageContent, DingTalkRepliedMessage } from './client.ts'
 
 export const SOURCE = 'dingtalk'
 export const dingtalkReplyThreadKey = family<string, [msgId: string]>('dingtalk-reply-thread:')
+
+export interface DingTalkReplyThreadEntry {
+  id: string
+  thread: string
+  at: number
+}
+
+export const dingtalkReplyThreadsKey = record<DingTalkReplyThreadEntry[]>('dingtalk-reply-threads')
+export const DINGTALK_REPLY_THREAD_TTL_MS = 30 * 24 * 60 * 60 * 1000
+export const DINGTALK_REPLY_THREAD_MAX = 1000
+
+/** Records a sent DingTalk message-to-thread mapping in a bounded, TTL-pruned KV list. */
+export function recordDingTalkReplyThread(
+  state: { get<V>(key: Key<V>): V | undefined; set<V>(key: Key<V>, value: V): void },
+  id: string,
+  thread: string,
+  now = Date.now(),
+): void {
+  const cutoff = now - DINGTALK_REPLY_THREAD_TTL_MS
+  const existing = state.get(dingtalkReplyThreadsKey) ?? []
+  const retained = existing.filter(entry => entry.id !== id && entry.at >= cutoff)
+  retained.push({ id, thread, at: now })
+  const bounded = retained.length > DINGTALK_REPLY_THREAD_MAX
+    ? retained.slice(retained.length - DINGTALK_REPLY_THREAD_MAX)
+    : retained
+  state.set(dingtalkReplyThreadsKey, bounded)
+}
+
+/** Looks up the thread for a replied DingTalk message, falling back to legacy per-ID keys. */
+export function lookupDingTalkReplyThread(
+  state: { get<V>(key: Key<V>): V | undefined },
+  id: string,
+  now = Date.now(),
+): string | undefined {
+  const cutoff = now - DINGTALK_REPLY_THREAD_TTL_MS
+  const entries = state.get(dingtalkReplyThreadsKey)
+  if (Array.isArray(entries)) {
+    for (let i = entries.length - 1; i >= 0; i--) {
+      const entry = entries[i]!
+      if (entry.id === id) return entry.at >= cutoff ? entry.thread : undefined
+    }
+  }
+  return state.get(dingtalkReplyThreadKey(id))
+}
 
 /** Retained source message reference anchoring context reads. */
 export interface DingTalkRef {

@@ -8,7 +8,7 @@ import { realpathSync } from 'node:fs'
 import { delimiter, join, resolve } from 'node:path'
 import type { SubprocessOutputReader, SubprocessRuntime } from '@deepseek-ai/dsh-subprocess'
 import type { Deployment } from '../deployment.ts'
-import { resolveBaseBranch } from '../deployment.ts'
+import { resolveBaseBranch } from './base-branch.ts'
 import { SetupError } from '../setup.ts'
 import { CliError } from './commands.ts'
 

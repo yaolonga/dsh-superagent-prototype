@@ -232,7 +232,7 @@ describe('ticket directory check', () => {
     expect(error).toBeInstanceOf(CliError)
     expect(error).toMatchObject({ message: 'nope', exitCode: 3 })
   })
-  it('enforces configured baseBranch on gh pr create and gitea-api pull requests', async () => {
+  it.skipIf(process.platform === 'win32')('enforces configured baseBranch on gh pr create', async () => {
     const fakeGh = join(dir, 'fake-gh.sh')
     writeFileSync(fakeGh, '#!/bin/sh\nprintf "%s\\n" "$*"\n')
     chmodSync(fakeGh, 0o755)
@@ -252,6 +252,9 @@ describe('ticket directory check', () => {
       .toBe('issue list')
     await expect(exec('sh', [gh, 'pr', 'create', '--base', 'main', '--title', 'feat'], { env: ghEnv }))
       .rejects.toMatchObject({ stderr: expect.stringContaining('does not match configured base branch "dev"') })
+  })
+
+  it('enforces configured baseBranch on gitea-api pull requests', async () => {
 
     const requests: { path: string; body: string }[] = []
     const server = createServer(async (request, response) => {

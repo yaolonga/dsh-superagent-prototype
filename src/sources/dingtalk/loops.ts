@@ -9,7 +9,7 @@ import {
   type StreamFrame,
 } from './client.ts'
 import { bindDingTalkCredentials, bindDingTalkState, recordDingTalkTrigger } from './read.ts'
-import { dingtalkReplyThreadKey, dingtalkTrigger, SOURCE } from './trigger.ts'
+import { dingtalkTrigger, lookupDingTalkReplyThread, SOURCE } from './trigger.ts'
 import { dingtalkKind, type DingTalkConfig } from './index.ts'
 import { health, type SourceContext } from '../host.ts'
 
@@ -32,7 +32,7 @@ export async function processDingTalkMessage(
   config: DingTalkConfig,
   msg: DingTalkBotMessage,
 ): Promise<void> {
-  const trigger = dingtalkTrigger(msg, id => ctx.state.get(dingtalkReplyThreadKey(id)))
+  const trigger = dingtalkTrigger(msg, id => lookupDingTalkReplyThread(ctx.state, id))
   if (!trigger) return
   const scope = dingtalkKind.scope!(trigger, config)
   // Cache group display title when the chat is listened or explicitly @mentioned so newly discovered chats show names instead of raw IDs.

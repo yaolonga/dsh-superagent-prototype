@@ -13,6 +13,14 @@ import {
 import { processDingTalkMessage } from '../src/sources/dingtalk/loops.ts'
 import { KV } from '../src/kv.ts'
 import {
+  DINGTALK_REPLY_THREAD_MAX,
+  DINGTALK_REPLY_THREAD_TTL_MS,
+  dingtalkReplyThreadKey,
+  dingtalkReplyThreadsKey,
+  lookupDingTalkReplyThread,
+  recordDingTalkReplyThread,
+} from '../src/sources/dingtalk/trigger.ts'
+import {
   clearDingTalkHistory,
   DingTalkConfigSchema,
   dingtalkImageKeys,
@@ -412,5 +420,29 @@ describe('DingTalk source', () => {
 
     expect(followUp.threads).toEqual([{ source: 'dingtalk', id: 'cid_dm:user_m1' }])
     expect(followUp.meta.rootId).toBe('user_m1')
+  })
+
+  it('bounds reply-thread mappings by TTL and max count while keeping legacy fallback', () => {
+    const backing = new Map<string, unknown>()
+    const state = {
+      get: <V>(key: string) => backing.get(key) as V | undefined,
+      set: <V>(key: string, value: V) => { backing.set(key, value) },
+    }
+    const t0 = 1_700_000_000_000
+    recordDingTalkReplyThread(state, 'expired_id', 'dingtalk:c:old', t0)
+    const afterTtl = t0 + DINGTALK_REPLY_THREAD_TTL_MS + 1
+    expect(lookupDingTalkReplyThread(state, 'expired_id', afterTtl)).toBeUndefined()
+
+    for (let i = 0; i < DINGTALK_REPLY_THREAD_MAX + 50; i++) {
+      recordDingTalkReplyThread(state, `msg_${i}`, `dingtalk:c:t_${i}`, afterTtl + i)
+    }
+    const stored = state.get(dingtalkReplyThreadsKey) ?? []
+    expect(stored).toHaveLength(DINGTALK_REPLY_THREAD_MAX)
+    expect(lookupDingTalkReplyThread(state, 'msg_0', afterTtl + 2000)).toBeUndefined()
+    expect(lookupDingTalkReplyThread(state, `msg_${DINGTALK_REPLY_THREAD_MAX + 49}`, afterTtl + 2000))
+      .toBe(`dingtalk:c:t_${DINGTALK_REPLY_THREAD_MAX + 49}`)
+
+    state.set(dingtalkReplyThreadKey('legacy_msg'), 'dingtalk:c:legacy')
+    expect(lookupDingTalkReplyThread(state, 'legacy_msg', afterTtl + 2000)).toBe('dingtalk:c:legacy')
   })
 })

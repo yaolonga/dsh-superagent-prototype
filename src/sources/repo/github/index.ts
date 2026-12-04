@@ -15,7 +15,7 @@ import { cursorAt, POLL_HORIZON_MS, pollThreads as pollEach } from '../../poll.t
 import { repoOriginOf, repositoryThreadNumber, sameRepoOrigin, triggerOriginOf } from '../identity.ts'
 import { repoThreadId } from './trigger.ts'
 import { z } from 'zod'
-import { resolveBaseBranch } from '../../../deployment.ts'
+import { resolveBaseBranch } from '../../../infra/base-branch.ts'
 
 export { commentTrigger, type GithubComment } from './trigger.ts'
 export {

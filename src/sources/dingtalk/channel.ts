@@ -2,7 +2,7 @@
 import type { OutboundMessage } from '../../core/index.ts'
 import { sendDingTalkMessage } from './client.ts'
 import { boundDingTalkState, type DingTalkStateReader } from './read.ts'
-import { dingtalkReplyThreadKey, dingtalkTriggerId } from './trigger.ts'
+import { dingtalkTriggerId, recordDingTalkReplyThread } from './trigger.ts'
 import type { ChannelLink } from '../kind.ts'
 
 export async function sendDingTalk(
@@ -15,7 +15,7 @@ export async function sendDingTalk(
     config,
     fetch,
     state && message.channel.thread
-      ? sentId => state.set(dingtalkReplyThreadKey(sentId), message.channel.thread)
+      ? sentId => recordDingTalkReplyThread(state, sentId, message.channel.thread)
       : undefined,
   )
 }

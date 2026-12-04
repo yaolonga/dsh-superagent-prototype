@@ -84,6 +84,7 @@ export const repositoryKind: SourceKind<RepositoryConfig> = {
       type: 'text',
       visibleWhen: { field: 'provider', equals: 'gitea' },
       label: { zh: '平台地址', en: 'Host URL' },
+      placeholder: { zh: 'https://git.example.com', en: 'https://git.example.com' },
       hint: { zh: 'Gitea 实例地址，例如 https://git.example.com。', en: 'Gitea instance URL, e.g. https://git.example.com.' },
     },
     {
@@ -91,6 +92,7 @@ export const repositoryKind: SourceKind<RepositoryConfig> = {
       type: 'text',
       visibleWhen: { field: 'provider', equals: 'gitea' },
       label: { zh: '访问令牌', en: 'Access Token' },
+      placeholder: { zh: '输入具备仓库读写权限的 Personal Access Token', en: 'Enter Personal Access Token with repository read/write access' },
       hint: {
         zh: '具备仓库读写权限的 Personal Access Token。',
         en: 'Personal Access Token with repository read/write access.',

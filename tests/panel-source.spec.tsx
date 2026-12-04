@@ -103,6 +103,8 @@ it('shows the account each CLI signs in as, and keeps a saved CLI on screen whil
   // Switching to Gitea hides GitHub CLI and shows only Gitea's fields.
   await click('Gitea')
   expect(labels()).toEqual(['托管平台', '监听的仓库', '平台地址', '访问令牌'])
+  expect(field<HTMLInputElement>('平台地址').placeholder).toBe('https://git.example.com')
+  expect(field<HTMLInputElement>('访问令牌').placeholder).toContain('Personal Access Token')
   await click('GitHub')
   expect(labels()).toEqual(['托管平台', '监听的仓库', 'GitHub CLI'])
   expect(field<HTMLInputElement>('监听的仓库').value).toBe('acme/widgets')

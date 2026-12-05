@@ -1,4 +1,7 @@
 import { expect, it } from 'vitest'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { isAbsolute, join, relative } from 'node:path'
 import { z } from 'zod'
 import { registerHttp } from '../src/app/http.ts'
 import { PromptConflict } from '../src/app/prompts.ts'
@@ -107,4 +110,39 @@ it('routes manual ticket review decisions from the panel to Engine.reviewTicket'
   expect(await call('POST', 'tickets/t1/review', { decision: 'reject', note: 'Fix lint' })).toEqual({ status: 200, body: { reviewed: true } })
   expect(await call('POST', 'tickets/missing/review', { decision: 'approve' })).toEqual({ status: 404, body: { error: 'Ticket not found' } })
   expect(seen).toEqual([{ id: 't1', decision: 'approve', note: undefined }, { id: 't1', decision: 'reject', note: 'Fix lint' }])
+})
+
+it('versions skill environment saves, masks renamed secrets and rejects stale or competing HTTP requests with 409', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'skill-env-http-'))
+  const file = join(directory, 'credentials', 'skill-env.json')
+  try {
+    const call = serve({ machine: { skillEnvFile: file }, configured: () => false })
+    const initial = await call('GET', 'skill-env')
+    expect(initial).toMatchObject({ status: 200, body: { skills: {}, execution: [], revision: expect.any(String) } })
+    expect(await call('PUT', 'skill-env', { skills: {} })).toMatchObject({ status: 400 })
+    const saved = await call('PUT', 'skill-env', { baseRevision: initial.body.revision, skills: {
+      demo: [{ key: 'OLD_TOKEN', type: 'secret', value: 'http-fake-secret' }],
+    } })
+    expect(saved).toMatchObject({ status: 200, body: { skills: { demo: [{ key: 'OLD_TOKEN', configured: true }] } } })
+    expect(JSON.stringify(saved.body)).not.toContain('http-fake-secret')
+    expect(saved.body.revision).not.toBe(initial.body.revision)
+    expect(await call('PUT', 'skill-env', { baseRevision: initial.body.revision, skills: {} })).toMatchObject({ status: 409 })
+    expect(await call('PUT', 'skill-env', { baseRevision: saved.body.revision, skills: {
+      demo: [{ key: 'NEW_TOKEN', previousKey: 'UNKNOWN_TOKEN', type: 'secret', keepSecret: true }],
+    } })).toMatchObject({ status: 409 })
+    const renamed = await call('PUT', 'skill-env', { baseRevision: saved.body.revision, skills: {
+      demo: [{ key: 'NEW_TOKEN', previousKey: 'OLD_TOKEN', type: 'secret', keepSecret: true }],
+    } })
+    expect(renamed).toMatchObject({ status: 200, body: { skills: { demo: [{ key: 'NEW_TOKEN', configured: true }] } } })
+    expect(JSON.stringify(renamed.body)).not.toContain('http-fake-secret')
+    expect(JSON.parse(readFileSync(file, 'utf8')).skills.demo[0]).toMatchObject({ key: 'NEW_TOKEN', value: 'http-fake-secret' })
+    const competing = await Promise.all(['east', 'west'].map(value => call('PUT', 'skill-env', {
+      baseRevision: renamed.body.revision, skills: { demo: [{ key: 'REGION', type: 'text', value }] },
+    })))
+    expect(competing.map(result => result.status).sort()).toEqual([200, 409])
+  } finally {
+    const target = relative(tmpdir(), directory)
+    if (!target || target.startsWith('..') || isAbsolute(target)) throw new Error('Unexpected temporary fixture path')
+    rmSync(directory, { recursive: true, force: true })
+  }
 })

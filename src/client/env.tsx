@@ -2,7 +2,7 @@
 import { useEffect, useState } from 'react'
 import type { ApiResponse } from '../app/api.ts'
 import type { SkillEnvDisplayItem, SkillEnvSaveItem } from '../app/tools/skill-env.ts'
-import { usePoll } from './api.ts'
+import { ApiError, usePoll } from './api.ts'
 import { Button, Input, Tag } from './controls.tsx'
 import { usePanel } from './provider.tsx'
 import { Hint, KeyValues, LoadState, Section } from './widgets.tsx'
@@ -17,6 +17,7 @@ interface DraftVar {
   value: string
   configured: boolean
   clearSecret: boolean
+  previousKey?: string
 }
 
 function toDraft(skills: Record<string, SkillEnvDisplayItem[]>): Record<string, DraftVar[]> {
@@ -29,6 +30,7 @@ function toDraft(skills: Record<string, SkillEnvDisplayItem[]>): Record<string, 
       value: item.type === 'secret' || item.value === null || item.value === undefined ? '' : String(item.value),
       configured: item.type === 'secret' ? Boolean(item.configured) : false,
       clearSecret: false,
+      ...item.type === 'secret' ? { previousKey: item.key } : {},
     })),
   ]))
 }
@@ -39,7 +41,8 @@ function toPayload(draft: Record<string, DraftVar[]>): Record<string, SkillEnvSa
     items.map(item => {
       if (item.type === 'secret') {
         if (item.value) return { key: item.key.trim(), label: item.label.trim(), type: 'secret', value: item.value }
-        if (item.configured && !item.clearSecret) return { key: item.key.trim(), label: item.label.trim(), type: 'secret', keepSecret: true }
+        if (item.configured && !item.clearSecret) return { key: item.key.trim(), label: item.label.trim(), type: 'secret',
+          keepSecret: true, previousKey: item.previousKey }
         return { key: item.key.trim(), label: item.label.trim(), type: 'secret', value: '' }
       }
       if (item.type === 'number') {
@@ -56,23 +59,24 @@ function toPayload(draft: Record<string, DraftVar[]>): Record<string, SkillEnvSa
 export function EnvPage() {
   const { call, t, notify } = usePanel()
   const { data, error, reload } = usePoll(() => call('GET skill-env'), [])
-  const [draft, setDraft] = useState<Record<string, DraftVar[]>>({})
-  const [dirty, setDirty] = useState(false)
+  const [form, setForm] = useState({ skills: {} as Record<string, DraftVar[]>, revision: '', dirty: false })
+  const { skills: draft, dirty } = form
   const [busy, setBusy] = useState(false)
   const [saveError, setSaveError] = useState<string>()
+  const [conflict, setConflict] = useState(false)
   const [newSkill, setNewSkill] = useState('')
   const [editing, setEditing] = useState<string | null>(null)
 
   useEffect(() => {
-    if (data && !dirty) setDraft(toDraft(data.skills))
-  }, [data, dirty])
+    // A dirty draft keeps the revision it was read from, including while polling newer configuration.
+    if (data) setForm(previous => previous.dirty ? previous : { skills: toDraft(data.skills), revision: data.revision, dirty: false })
+  }, [data])
 
   if (!data) return <LoadState error={error} loading={!error} />
 
   const updateDraft = (fn: (prev: Record<string, DraftVar[]>) => Record<string, DraftVar[]>) => {
-    setDirty(true)
-    setSaveError(undefined)
-    setDraft(fn)
+    if (!conflict) setSaveError(undefined)
+    setForm(previous => ({ ...previous, skills: fn(previous.skills), dirty: true }))
   }
 
   const addSkill = () => {
@@ -115,25 +119,39 @@ export function EnvPage() {
     }))
   }
 
-  const discard = () => {
-    setDraft(toDraft(data.skills))
-    setDirty(false)
-    setEditing(null)
-    setSaveError(undefined)
+  const discard = async () => {
+    setBusy(true)
+    try {
+      // Fetch rather than reuse a stale poll result, especially after a rejected save.
+      const latest = await call('GET skill-env')
+      await reload()
+      setForm({ skills: toDraft(latest.skills), revision: latest.revision, dirty: false })
+      setEditing(null)
+      setConflict(false)
+      setSaveError(undefined)
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setBusy(false)
+    }
   }
 
   const save = async () => {
     setBusy(true)
     setSaveError(undefined)
     try {
-      const saved: SkillEnvData = await call('PUT skill-env', { body: { skills: toPayload(draft) } })
-      setDraft(toDraft(saved.skills))
-      setDirty(false)
+      const saved: SkillEnvData = await call('PUT skill-env', { body: { skills: toPayload(draft), baseRevision: form.revision } })
+      await reload()
+      setForm({ skills: toDraft(saved.skills), revision: saved.revision, dirty: false })
+      setConflict(false)
       setEditing(null)
       notify(t('envSaved'))
-      await reload()
     } catch (err) {
-      setSaveError(err instanceof Error ? err.message : String(err))
+      if (err instanceof ApiError && err.status === 409) {
+        setConflict(true)
+        setSaveError(t('envConflict'))
+        await reload()
+      } else setSaveError(err instanceof Error ? err.message : String(err))
     } finally {
       setBusy(false)
     }
@@ -153,17 +171,10 @@ export function EnvPage() {
       {data.error && <p className="dt-error" role="alert">{data.error}</p>}
       {!skillEntries.length && <Hint>{t('envSkillsEmpty')}</Hint>}
       <div className="dt-stack">
-        {skillEntries.map(([skill, items]) => <div key={skill} className="dt-card">
-          <div className="dt-card-head">
-            <div className="dt-row-main">
-              <strong className="dt-card-title">{skill}</strong>
-              <span className="dt-hint"> {items.length}</span>
-            </div>
-            <div className="dt-row-buttons">
-              <Button size="sm" onClick={() => addVar(skill)} disabled={busy}>{t('envAddVar')}</Button>
-              <Button size="sm" onClick={() => removeSkill(skill)} disabled={busy}>{t('envRemoveSkill')}</Button>
-            </div>
-          </div>
+        {skillEntries.map(([skill, items]) => <Section key={skill} title={skill} count={items.length} action={<div className="dt-row-buttons">
+          <Button size="sm" onClick={() => addVar(skill)} disabled={busy}>{t('envAddVar')}</Button>
+          <Button size="sm" onClick={() => removeSkill(skill)} disabled={busy}>{t('envRemoveSkill')}</Button>
+        </div>}>
           {items.length > 0 && <table className="dt-table dt-env-table">
             <thead>
               <tr>
@@ -247,13 +258,13 @@ export function EnvPage() {
               })}
             </tbody>
           </table>}
-        </div>)}
+        </Section>)}
       </div>
       {saveError && <p className="dt-error" role="alert">{saveError}</p>}
       {dirty && <div className="dt-savebar">
         <div className="dt-row-buttons">
-          <Button onClick={discard} disabled={busy}>{t('discard')}</Button>
-          <Button variant="primary" onClick={() => { void save() }} disabled={busy}>{t('save')}</Button>
+          <Button onClick={() => { void discard() }} disabled={busy}>{conflict ? t('envReloadDraft') : t('discard')}</Button>
+          <Button variant="primary" onClick={() => { void save() }} disabled={busy || conflict || !form.revision}>{t('save')}</Button>
         </div>
       </div>}
     </Section>

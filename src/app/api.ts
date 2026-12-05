@@ -44,7 +44,7 @@ export interface Api {
   'GET models': { response: ModelCatalog }
   'GET prompts': { query?: { revision?: number; offset?: number }; response: PromptsView }
   'GET skill-env': { response: SkillEnvPageView }
-  'PUT skill-env': { body: { skills: Record<string, SkillEnvSaveItem[]> }; response: SkillEnvPageView }
+  'PUT skill-env': { body: { baseRevision: string; skills: Record<string, SkillEnvSaveItem[]> }; response: SkillEnvPageView }
   'PUT prompts': { body: { config: PromptConfig; baseRevision: number }; response: { revision: number; context_delivery: Delivery } }
   'POST prompts/preview': { body: PromptConfig; response: ReturnType<Prompts['preview']> }
 }

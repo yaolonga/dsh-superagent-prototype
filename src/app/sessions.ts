@@ -22,7 +22,7 @@ import type { Store } from './store.ts'
 import { KV } from '../kv.ts'
 import { defaultCredentialPaths, repositoryCredentialPaths, fileToolTarget, guardAllowPaths, guardDecision, type GuardRole } from './guard.ts'
 import type { RegisterTool, Tool } from './tools/tool.ts'
-import { SKILL_ENV_GUIDANCE } from './tools/skill-env.ts'
+import { skillEnvPendingDir, SKILL_ENV_GUIDANCE } from './tools/skill-env.ts'
 
 /** Host dependencies used by `Sessions`. */
 export interface SessionsHost {
@@ -45,11 +45,13 @@ export interface SessionsHost {
   repositoryMatches?(ticket: Ticket): boolean
   /** Tools to register on the main Session (`ticket === undefined`) or on `ticket`'s worker Session. */
   tools(agent: Agent, ticket?: Ticket): Tool[]
+  /** Controlled skill tools shared with a ticket's subagents, without its report or orchestration tools. */
+  skillTools?(ticket?: Ticket): Tool[]
 }
 
 /**
  * What Sessions registered for an agent it decorated: the releases of its prompt section, tools and skill scope, the scope
- * its skills are registered in, and the skills of one prompt revision; for a worker's subagent, only its tool limits.
+ * its skills are registered in, and the skills of one prompt revision; a worker's subagent owns only skill tools, guidance and limits.
  */
 interface SessionBinding {
   disposers: (() => void)[]
@@ -200,7 +202,8 @@ export class Sessions {
   /** Returns a tool registrar for `agent` that renders tool output as JSON text and attaches `output.image` as an image when present. */
   private registerTool(agent: Agent, binding: SessionBinding): RegisterTool {
     return (name, description, schema, execute) => {
-      binding.disposers.push(agent.ctx.tools.register({ name, description, parameters: z.toJSONSchema(schema),
+      // Zod attaches a non-JSON ~standard validator; DSH requires a detached JSON schema.
+      binding.disposers.push(agent.ctx.tools.register({ name, description, parameters: JSON.parse(JSON.stringify(z.toJSONSchema(schema))),
         output: { schema: { type: 'object', additionalProperties: true }, render: (_args, value) => {
           const text = { type: 'text' as const, text: JSON.stringify(value) }
           const image = value && typeof value === 'object' && 'image' in value ? (value as { image: never }).image : undefined
@@ -240,7 +243,8 @@ export class Sessions {
       const version = this.promptFor(agent, context.signal !== undefined)
       const current = ticket && host.store.tickets.get(ticket.id)
       const composed = host.prompts.compose(version.config, master ? 'orchestrator' : 'worker', current ? host.environment(current) : undefined)
-      return `[dsh-superagent prompt revision ${version.revision}]\n${composed}\n${current ? mandateInstructions(current.mandate) : ''}${host.skillEnvFile ? `\n${SKILL_ENV_GUIDANCE}` : ''}`
+      // Keep Policy last in the orchestrator's composed prompt; skill guidance belongs before it.
+      return `[dsh-superagent prompt revision ${version.revision}]\n${host.skillEnvFile ? `${SKILL_ENV_GUIDANCE}\n` : ''}${composed}\n${current ? mandateInstructions(current.mandate) : ''}`
     }, ...(master ? { complete: true } : {}) }))
     // A recreated skill scope (e.g. after the skills service restarts) starts empty, so reset `binding.skills` before rebinding.
     const skillScope = agent.ctx.inject(['skills'], scope => {
@@ -253,7 +257,9 @@ export class Sessions {
     // Bail out if the agent was disposed while awaiting the skill scope.
     if (this.bindings.get(agent) !== binding) return
     const register = this.registerTool(agent, binding)
-    for (const tool of host.tools(agent, ticket)) register(tool.name, tool.description, tool.schema, tool.execute)
+    for (const tool of [...host.tools(agent, ticket), ...(host.skillTools?.(ticket) ?? [])]) {
+      register(tool.name, tool.description, tool.schema, tool.execute)
+    }
     if (master) {
       binding.disposers.push(agent.ctx.tools.restrict({ allow: ['skill', 'bash', 'read', 'read_image', 'job_output', 'job_list', 'job_kill'] }),
         agent.ctx.tools.guard(execution => this.guardCall(agent, 'orchestrator', undefined, execution)))
@@ -268,15 +274,16 @@ export class Sessions {
     const stateDir = this.host.stateDir
     const cwd = ticket?.execution?.directory ?? stateDir
     const skillEnvFile = this.host.skillEnvFile ?? (stateDir ? path.join(stateDir, 'credentials', 'skill-env.json') : undefined)
+    const skillCredentialPaths = skillEnvFile ? [skillEnvFile, skillEnvPendingDir(skillEnvFile)] : []
     const denied = guardDecision({
       name: execution.name,
       arguments: execution.arguments,
       role,
       cwd,
     }, {
-      protectedPaths: [...stateDir ? [stateDir] : [], ...skillEnvFile ? [skillEnvFile] : []],
+      protectedPaths: [...stateDir ? [stateDir] : [], ...skillCredentialPaths],
       allowPaths: stateDir ? guardAllowPaths(settings, stateDir) : [],
-      credentialPaths: [...defaultCredentialPaths(), ...(stateDir ? repositoryCredentialPaths(stateDir) : []), ...skillEnvFile ? [skillEnvFile] : []],
+      credentialPaths: [...defaultCredentialPaths(), ...(stateDir ? repositoryCredentialPaths(stateDir) : []), ...skillCredentialPaths],
       blockedCommands: settings.executor.blockedCommands,
       routed: role === 'orchestrator' ? this.routed(agent) : undefined,
     })
@@ -338,8 +345,17 @@ export class Sessions {
       parent = this.ctx.agents.get(parent)?.session.header.parentSession
     }
     const ticketId = parent === undefined ? undefined : ticketOfSession(parent)
-    if (ticketId === undefined || !this.host.store.tickets.get(ticketId)) return
-    this.bindings.set(agent, { disposers: this.workOnly(agent, ticketId), subagent: true })
+    const ticket = ticketId === undefined ? undefined : this.host.store.tickets.get(ticketId)
+    if (!ticket) return
+    // DSH joins children to the parent's preset, not to the parent's own tool scope.
+    // Register only the controlled skill tools locally and retain the owning Ticket's guards.
+    const binding: SessionBinding = { disposers: this.workOnly(agent, ticket.id), subagent: true }
+    this.bindings.set(agent, binding)
+    const register = this.registerTool(agent, binding)
+    for (const tool of this.host.skillTools?.(ticket) ?? []) register(tool.name, tool.description, tool.schema, tool.execute)
+    if (this.host.skillEnvFile) binding.disposers.push(agent.ctx.systemPrompt.section({
+      name: 'dsh-superagent-skill-environment', order: 9998, interpolate: false, text: SKILL_ENV_GUIDANCE,
+    }))
   }
   /** Register the skills of a prompt version in the agent's skill scope, in place of an earlier version's. */
   private bindSkills(binding: SessionBinding, version: PromptVersion): void {

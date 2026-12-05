@@ -377,17 +377,23 @@ const ROUTES: { [K in keyof Api]: Route<K> } = {
     groups: [{ id: 'worker-provider', name: 'Worker provider', models: [{ id: 'worker-model', name: 'Worker model',
       reasoning: { efforts: [{ id: 'high', name: 'High' }] } }] }] }) },
   'GET prompts': { query: ['revision', 'offset'], answer: () => server.prompts },
-  'GET skill-env': { answer: () => server.skillEnv ?? { file: `${MACHINE.stateDir}/credentials/skill-env.json`, skills: {}, execution: [] } },
+  'GET skill-env': { answer: () => server.skillEnv ?? { file: `${MACHINE.stateDir}/credentials/skill-env.json`, revision: 'missing', skills: {}, execution: [] } },
   'PUT skill-env': { body: true, answer: ({ body }) => {
-    const incoming = body.skills as Record<string, Array<{ key: string; label?: string; type: 'text' | 'secret' | 'number' | 'boolean'; value?: unknown; keepSecret?: boolean }>>
+    if (body.baseRevision !== (server.skillEnv?.revision ?? 'missing')) return refuse(409, 'Skill environment manifest changed')
+    const incoming = body.skills as Record<string, Array<{ key: string; label?: string; type: 'text' | 'secret' | 'number' | 'boolean'; value?: unknown; keepSecret?: boolean; previousKey?: string }>>
     const prev = server.skillEnv?.skills ?? {}
+    for (const [skill, items] of Object.entries(incoming)) {
+      if (items.some(item => item.keepSecret && !prev[skill]?.some(v => v.key === (item.previousKey ?? item.key) && v.type === 'secret'))) {
+        return refuse(409, 'Original secret is unavailable')
+      }
+    }
     const nextSkills = Object.fromEntries(Object.entries(incoming).map(([skill, items]) => [
       skill,
       items.map(item => item.type === 'secret'
-        ? { key: item.key, label: item.label ?? '', type: 'secret' as const, configured: Boolean(item.value) || Boolean(item.keepSecret && prev[skill]?.find(v => v.key === item.key)?.configured) }
+        ? { key: item.key, label: item.label ?? '', type: 'secret' as const, configured: Boolean(item.value) || Boolean(item.keepSecret && prev[skill]?.find(v => v.key === (item.previousKey ?? item.key))?.configured) }
         : { key: item.key, label: item.label ?? '', type: item.type, value: item.value as string | number | boolean | null }),
     ]))
-    server.skillEnv = { file: server.skillEnv?.file ?? `${MACHINE.stateDir}/credentials/skill-env.json`, skills: nextSkills, execution: server.skillEnv?.execution ?? [] }
+    server.skillEnv = { file: server.skillEnv?.file ?? `${MACHINE.stateDir}/credentials/skill-env.json`, revision: `${body.baseRevision}:saved`, skills: nextSkills, execution: server.skillEnv?.execution ?? [] }
     return server.skillEnv
   } },
   'PUT prompts': { body: true, answer: ({ body }) => {

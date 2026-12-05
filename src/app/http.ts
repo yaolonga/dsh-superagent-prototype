@@ -21,7 +21,7 @@ import type { Store } from './store.ts'
 import type { TextCache } from './cache.ts'
 import type { LinkTarget, ViewHost } from './views/records.ts'
 import { environmentOf, type Variable } from './execution-environment.ts'
-import { readSkillEnvView, saveSkillManifest } from './tools/skill-env.ts'
+import { readSkillEnvView, saveSkillManifest, SkillEnvConflict } from './tools/skill-env.ts'
 import { policyHistory } from './settings-history.ts'
 import { overview } from './views/overview.ts'
 import { settingsView } from './views/settings.ts'
@@ -87,7 +87,7 @@ function failure(error: unknown): [number, Record<string, unknown>] {
   if (error instanceof SetupError) return [400, { error: error.message, setup: error.problem }]
   if (error instanceof RouteError) return [error.status, { error: error.message }]
   if (error instanceof UserError) return [error.missing ? 404 : 400, { error: error.message, code: error.code, values: error.values }]
-  if (error instanceof SettingsConflict || error instanceof PromptConflict) return [409, { error: error.message }]
+  if (error instanceof SettingsConflict || error instanceof PromptConflict || error instanceof SkillEnvConflict) return [409, { error: error.message }]
   return [500, { error: error instanceof Error ? error.message : String(error) }]
 }
 
@@ -230,6 +230,7 @@ function routes(runtime: HttpHost): Routes {
           : []
         return { ...saved, execution }
       } catch (error) {
+        if (error instanceof SkillEnvConflict) throw error
         throw new RouteError(400, error instanceof Error ? error.message : String(error))
       }
     },

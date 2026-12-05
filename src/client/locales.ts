@@ -492,6 +492,8 @@ const TEXT = {
   envSecretNewPlaceholder: ['输入新秘钥', 'Enter secret value'],
   envClearSecret: ['清空秘钥', 'Clear'],
   envSaved: ['技能环境变量已保存。', 'Skill environment variables saved.'],
+  envConflict: ['清单已在别处修改或原秘钥已不可用，已保留你的草稿。请记录需要保留的修改，然后放弃草稿并加载最新配置。', 'The manifest changed elsewhere or the original secret is unavailable. Your draft is kept. Note the changes you need, then discard the draft and load the latest configuration.'],
+  envReloadDraft: ['放弃草稿并加载最新配置', 'Discard draft and load latest'],
   envExecution: ['执行环境基础变量', 'Execution environment variables'],
   envExecutionHint: ['注入到 Worker 运行环境与提示词中的非敏感基础变量。', 'Non-sensitive variables exposed to workers and rendered into Execution environment.'],
   envExecutionEmpty: ['当前部署尚未就绪，暂无执行环境基础变量。', 'Deployment is not ready yet; no execution environment variables available.'],

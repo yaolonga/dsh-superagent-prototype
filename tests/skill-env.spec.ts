@@ -1,16 +1,23 @@
 import { spawn } from 'node:child_process'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { delimiter, dirname, join } from 'node:path'
+import { lockSync } from 'proper-lockfile'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { SENSITIVE_ENV_PATTERN, type SubprocessRuntime } from '@deepseek-ai/dsh-subprocess'
 import { guardDecision } from '../src/app/guard.ts'
-import { readSkillManifest, redact, saveSkillManifest, skillEnvTools, SKILL_ENV_GUIDANCE, type SkillEnvHost } from '../src/app/tools/skill-env.ts'
+import { readSkillEnvView, readSkillManifest, redact, saveSkillManifest, SkillEnvConflict, skillEnvPendingDir, skillEnvTools, SKILL_ENV_GUIDANCE, type SkillEnvHost } from '../src/app/tools/skill-env.ts'
 import { workerGitConfig } from '../src/infra/environment.ts'
 
 const TOKEN = 'tok-SECRET-9f3a/with"quote'
 const KEY = 'sk-live-0123456789'
 const posix = process.platform !== 'win32'
+
+vi.mock('node:fs', async importOriginal => {
+  const actual = await importOriginal<typeof import('node:fs')>()
+  return { ...actual, writeFileSync: vi.fn(actual.writeFileSync), renameSync: vi.fn(actual.renameSync),
+    lstatSync: vi.fn(actual.lstatSync), mkdirSync: vi.fn(actual.mkdirSync), openSync: vi.fn(actual.openSync) }
+})
 
 let dir: string
 let file: string
@@ -35,7 +42,11 @@ beforeEach(() => {
   file = join(dir, 'skill-env.json')
   writeFileSync(file, JSON.stringify(manifest))
 })
-afterEach(() => { vi.unstubAllEnvs(); rmSync(dir, { recursive: true, force: true }) })
+afterEach(() => {
+  vi.unstubAllEnvs()
+  for (const operation of [writeFileSync, renameSync, lstatSync, mkdirSync, openSync]) vi.mocked(operation).mockReset()
+  rmSync(dir, { recursive: true, force: true })
+})
 
 type Spec = { argv: readonly string[]; cwd: string; env?: Record<string, string | undefined>; signal?: AbortSignal; stdio: { stdout: Record<string, unknown>; stderr: Record<string, unknown> } }
 /** A SubprocessRuntime on child_process that scrubs credential-shaped ambient variables and merges the explicit env after, as DSH's does. */
@@ -112,6 +123,7 @@ describe('skill_env', () => {
   it('saves manifest creating parent directories, keeps untouched secrets, and rejects duplicate keys', () => {
     const nested = join(dir, 'credentials', 'nested', 'skill-env.json')
     const initial = saveSkillManifest(nested, {
+      baseRevision: readSkillEnvView(nested).revision,
       skills: {
         deploy: [
           { key: 'DEPLOY_TOKEN', label: 'Token', type: 'secret', value: 'sec-1' },
@@ -124,6 +136,7 @@ describe('skill_env', () => {
       { key: 'REGION', label: 'Region', type: 'text', value: 'us-east-1' },
     ])
     saveSkillManifest(nested, {
+      baseRevision: initial.revision,
       skills: {
         deploy: [
           { key: 'DEPLOY_TOKEN', label: 'Token updated', type: 'secret', keepSecret: true },
@@ -136,8 +149,140 @@ describe('skill_env', () => {
       { key: 'REGION', label: 'Region', type: 'text', value: 'eu-west-1' },
     ])
     expect(() => saveSkillManifest(nested, {
+      baseRevision: readSkillEnvView(nested).revision,
       skills: { deploy: [{ key: 'A', label: '', type: 'text', value: '1' }, { key: 'A', label: '', type: 'text', value: '2' }] },
     })).toThrow('Duplicate variable key A in skill deploy')
+  })
+
+  it('preserves a renamed secret by its original key and never returns its value', () => {
+    const saved = saveSkillManifest(file, { baseRevision: readSkillEnvView(file).revision, skills: {
+      deploy: [{ key: 'RENAMED_TOKEN', previousKey: 'SERVICE_MANAGER_MCP_TOKEN', type: 'secret', keepSecret: true }],
+    } })
+    expect(saved.skills.deploy).toEqual([{ key: 'RENAMED_TOKEN', label: '', type: 'secret', configured: true }])
+    expect(readSkillManifest(file).deploy![0]!.value).toBe(TOKEN)
+    expect(JSON.stringify(saved)).not.toContain(TOKEN)
+    expect(readFileSync(file, 'utf8')).not.toContain('previousKey')
+  })
+
+  it.each(['MISSING_TOKEN', 'DEPLOY_REGION'])('rejects preservation from unknown or non-secret key %s without changing the file', previousKey => {
+    const before = readFileSync(file, 'utf8')
+    expect(() => saveSkillManifest(file, { baseRevision: readSkillEnvView(file).revision, skills: {
+      deploy: [{ key: 'RENAMED_TOKEN', previousKey, type: 'secret', keepSecret: true }],
+    } })).toThrow(SkillEnvConflict)
+    expect(readFileSync(file, 'utf8')).toBe(before)
+    expect(readdirSync(dir).some(name => name.endsWith('.tmp') || name.endsWith('.lock'))).toBe(false)
+  })
+
+  it('rejects missing and stale revisions, including changes to secrets hidden from the panel', () => {
+    const before = readSkillEnvView(file)
+    expect(() => saveSkillManifest(file, { skills: {} })).toThrow('baseRevision')
+    writeFileSync(file, JSON.stringify({ skills: { deploy: [{ key: 'TOKEN', type: 'secret', value: 'new-secret' }] } }))
+    const changed = readFileSync(file, 'utf8')
+    expect(readSkillEnvView(file).revision).not.toBe(before.revision)
+    expect(() => saveSkillManifest(file, { baseRevision: before.revision, skills: {} })).toThrow(SkillEnvConflict)
+    expect(readFileSync(file, 'utf8')).toBe(changed)
+  })
+
+  it('allows only the first of two saves based on the same snapshot', async () => {
+    const baseRevision = readSkillEnvView(file).revision
+    const results = await Promise.allSettled(['east', 'west'].map(value => Promise.resolve().then(() => saveSkillManifest(file, {
+      baseRevision, skills: { deploy: [{ key: 'REGION', type: 'text', value }] },
+    }))))
+    expect(results.map(result => result.status)).toEqual(['fulfilled', 'rejected'])
+    expect((results[1] as PromiseRejectedResult).reason).toBeInstanceOf(SkillEnvConflict)
+    expect(readSkillManifest(file).deploy![0]!.value).toBe('east')
+  })
+
+  it('does not enter the revision check while another writer owns the manifest lock', () => {
+    const before = readFileSync(file, 'utf8')
+    const release = lockSync(file, { realpath: false })
+    try {
+      expect(() => saveSkillManifest(file, { baseRevision: readSkillEnvView(file).revision, skills: {} })).toThrow(SkillEnvConflict)
+      expect(readFileSync(file, 'utf8')).toBe(before)
+    } finally { release() }
+  })
+
+  it('holds the lock until the replacement is complete', () => {
+    const request = { baseRevision: readSkillEnvView(file).revision, skills: {} }
+    const actualRename = vi.mocked(renameSync).getMockImplementation()!
+    vi.mocked(renameSync).mockImplementationOnce((from, to) => {
+      expect(() => saveSkillManifest(file, request)).toThrow(SkillEnvConflict)
+      actualRename(from, to)
+    })
+    expect(saveSkillManifest(file, request).skills).toEqual({})
+  })
+
+  it('retains the old file after a partial temporary write or a failed replacement and cleans up only its own temporary file', () => {
+    const before = readFileSync(file, 'utf8')
+    const request = { baseRevision: readSkillEnvView(file).revision, skills: {} }
+    const pending = skillEnvPendingDir(file)
+    mkdirSync(pending, { mode: 0o700 })
+    const foreign = join(pending, 'someone-else.tmp')
+    writeFileSync(foreign, 'keep')
+    const actualWrite = vi.mocked(writeFileSync).getMockImplementation()!
+    vi.mocked(writeFileSync).mockImplementationOnce((...args) => {
+      actualWrite(args[0], 'partial')
+      throw Object.assign(new Error('disk full'), { code: 'ENOSPC' })
+    })
+    expect(() => saveSkillManifest(file, request)).toThrow('disk full')
+    expect(readFileSync(file, 'utf8')).toBe(before)
+    vi.mocked(renameSync).mockImplementationOnce(() => { throw Object.assign(new Error('replacement denied'), { code: 'EACCES' }) })
+    expect(() => saveSkillManifest(file, request)).toThrow('replacement denied')
+    expect(readFileSync(file, 'utf8')).toBe(before)
+    vi.mocked(renameSync).mockImplementationOnce(() => { throw Object.assign(new Error('cross-device rename'), { code: 'EXDEV' }) })
+    expect(() => saveSkillManifest(file, request)).toThrow('cross-device rename')
+    expect(readFileSync(file, 'utf8')).toBe(before)
+    expect(readdirSync(pending)).toEqual(['someone-else.tmp'])
+    expect(saveSkillManifest(file, request).skills).toEqual({})
+    expect(readFileSync(foreign, 'utf8')).toBe('keep')
+  })
+
+  it('writes private temporary files in the stable private sibling directory and retains the directory', () => {
+    const pending = skillEnvPendingDir(file)
+    expect(pending).toBe(join(dir, '.skill-env.json.pending'))
+    const actualRename = vi.mocked(renameSync).getMockImplementation()!
+    vi.mocked(renameSync).mockImplementationOnce((from, to) => {
+      expect(dirname(String(from))).toBe(pending)
+      expect(openSync).toHaveBeenCalledWith(from, 'wx', 0o600)
+      expect(mkdirSync).toHaveBeenCalledWith(pending, { mode: 0o700 })
+      if (posix) {
+        expect(statSync(pending).mode & 0o777).toBe(0o700)
+        expect(statSync(from).mode & 0o777).toBe(0o600)
+      }
+      actualRename(from, to)
+    })
+    saveSkillManifest(file, { baseRevision: readSkillEnvView(file).revision, skills: {} })
+    expect(statSync(pending).isDirectory()).toBe(true)
+    expect(readdirSync(pending)).toEqual([])
+  })
+
+  it('rejects a non-directory pending path without replacing the manifest', () => {
+    const before = readFileSync(file, 'utf8')
+    writeFileSync(skillEnvPendingDir(file), 'foreign')
+    expect(() => saveSkillManifest(file, { baseRevision: readSkillEnvView(file).revision, skills: {} })).toThrow('real directory')
+    expect(readFileSync(file, 'utf8')).toBe(before)
+    expect(readFileSync(skillEnvPendingDir(file), 'utf8')).toBe('foreign')
+  })
+
+  it('rejects an existing symlink pending path before opening a temporary file', () => {
+    const before = readFileSync(file, 'utf8')
+    const pending = skillEnvPendingDir(file)
+    mkdirSync(pending)
+    vi.mocked(lstatSync).mockReturnValueOnce({ isSymbolicLink: () => true, isDirectory: () => true } as ReturnType<typeof lstatSync>)
+    vi.mocked(openSync).mockClear()
+    expect(() => saveSkillManifest(file, { baseRevision: readSkillEnvView(file).revision, skills: {} })).toThrow('real directory')
+    expect(openSync).not.toHaveBeenCalled()
+    expect(readFileSync(file, 'utf8')).toBe(before)
+  })
+
+  it('returns the version of malformed JSON for explicit repair but cannot retain a secret from it', () => {
+    writeFileSync(file, '{broken')
+    const view = readSkillEnvView(file)
+    expect(view.revision).not.toBe('')
+    expect(view.error).toContain('JSON')
+    expect(() => saveSkillManifest(file, { baseRevision: view.revision,
+      skills: { deploy: [{ key: 'TOKEN', type: 'secret', keepSecret: true }] } })).toThrow(SkillEnvConflict)
+    expect(saveSkillManifest(file, { baseRevision: view.revision, skills: {} }).error).toBeUndefined()
   })
 })
 
@@ -158,7 +303,7 @@ describe('run_skill_command', () => {
     expect(spec.env).not.toHaveProperty('NOTIFY_API_KEY')
     expect(spec.env).not.toHaveProperty('DEPLOY_UNSET_SECRET')
     expect(spec.env).toMatchObject({ GIT_CONFIG_GLOBAL: workerGitConfig(join(dir, 'state')), GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0' })
-    expect(spec.env!.PATH!.split(':')[0]).toBe(join(dir, 'state', 'worker-bin'))
+    expect(spec.env!.PATH!.split(delimiter)[0]).toBe(join(dir, 'state', 'worker-bin'))
     // Neither stream spills, since a spill would keep the unredacted output on disk.
     expect(spec.stdio.stdout).not.toHaveProperty('spill')
     expect(spec.stdio.stderr).not.toHaveProperty('spill')
@@ -265,11 +410,11 @@ describe('the guard over skill environment tools', () => {
     expect(guardDecision(call('run_skill_command', { command: 'gh auth token' }), config())).toContain('Repository credentials')
   })
 
-  it('allows router recursive reads under stateDir while blocking direct access to credentials/skill-env.json', () => {
+  it('blocks recursive router reads above the skill manifest as well as direct access', () => {
     const defaultManifest = join(stateDir, 'credentials', 'skill-env.json')
     const cfg = { protectedPaths: [stateDir, defaultManifest], allowPaths: ['/work'], credentialPaths: [defaultManifest] }
-    expect(guardDecision({ name: 'bash', arguments: { command: 'rg foo', timeoutMs: 10_000 }, role: 'orchestrator', cwd: stateDir }, cfg)).toBeUndefined()
-    expect(guardDecision({ name: 'grep', arguments: { pattern: 'foo', path: stateDir }, role: 'orchestrator', cwd: stateDir }, cfg)).toBeUndefined()
+    expect(guardDecision({ name: 'bash', arguments: { command: 'rg foo', timeoutMs: 10_000 }, role: 'orchestrator', cwd: stateDir }, cfg)).toContain('credential')
+    expect(guardDecision({ name: 'grep', arguments: { pattern: 'foo', path: stateDir }, role: 'orchestrator', cwd: stateDir }, cfg)).toContain('credential')
     expect(guardDecision({ name: 'read', arguments: { file_path: defaultManifest }, role: 'orchestrator', cwd: stateDir }, cfg)).toContain('credential')
     expect(guardDecision({ name: 'bash', arguments: { command: `cat ${defaultManifest}` }, role: 'orchestrator', cwd: stateDir }, cfg)).toContain('credential')
   })

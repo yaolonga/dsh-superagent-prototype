@@ -1797,6 +1797,8 @@ it('ends the main Session\'s prompt with its Policy section, each rule on one li
   // Nothing follows the section, whose lines after its head are exactly the enabled rules.
   expect(policy.trimEnd().split('\n').slice(2)).toEqual(runtime.store.settings().policy.rules.filter(rule => rule.enabled)
     .map(rule => rule.id === 'copy' ? '- Copy fixes (copy): Fix typos. - Keep the tone. ## Not a heading' : `- ${rule.name} (${rule.id}): ${rule.instruction}`))
+  expect(prompt.indexOf('Skill environment:')).toBeGreaterThanOrEqual(0)
+  expect(prompt.indexOf('Skill environment:')).toBeLessThan(prompt.indexOf('## Policy'))
   expect(prompt.indexOf('## Policy')).toBeGreaterThan(prompt.indexOf('Execution environment'))
   expect((tools.get(runtime.masterId)!.get('orchestrator_eval') as unknown as { description: string }).description).not.toMatch(/rules/)
 })
@@ -1841,11 +1843,23 @@ it('exposes skill_env and run_skill_command to both orchestrator and worker when
   expect(guards.get(sessionId)!({ name: 'bash', arguments: { command: `cat ${manifestPath}` } })).toContain('credential')
   expect(guards.get(sessionId)!({ name: 'run_skill_command', arguments: { command: `cat ${manifestPath}` } })).toContain('credential')
 
+  // Runtime wires the shared skill factory into a child's own scope, without executor control tools.
+  await (controller.create as (options: { sessionId: string }) => Promise<void>)({ sessionId: 'skill-child' })
+  const child = agents.get('skill-child')! as unknown as { session: { header: { parentSession?: string } } }
+  child.session.header = { parentSession: sessionId }
+  await (next as unknown as { ctx: Context }).ctx.parallel('agent/created', { agent: child } as never)
+  expect([...tools.get('skill-child')!.keys()].sort()).toEqual(['run_skill_command', 'skill_env'])
+  expect(sections.get('skill-child')!.text).toContain('run_skill_command')
+  expect(await runTool('skill-child', 'skill_env', { skill: 'demo' })).toEqual({
+    skills: { demo: [{ key: 'DEMO_TOKEN', label: 'Demo', type: 'secret', configured: true }] },
+  })
+  expect(guards.get('skill-child')!({ name: 'run_skill_command', arguments: { command: `cat ${manifestPath}` } })).toContain('credential')
+
   // Without explicit skillEnvFile, default <stateDir>/credentials/skill-env.json is used and protected.
   const def = await restart()
   await def.ready
   const defaultManifest = join(directory, 'credentials', 'skill-env.json')
   expect(tools.get(def.masterId)!.has('skill_env')).toBe(true)
   expect(guards.get(def.masterId)!({ name: 'read', arguments: { file_path: defaultManifest } })).toContain('credential')
-  expect(guards.get(def.masterId)!({ name: 'bash', arguments: { command: 'rg foo' } })).toBeUndefined()
+  expect(guards.get(def.masterId)!({ name: 'bash', arguments: { command: 'rg foo' } })).toContain('credential')
 })

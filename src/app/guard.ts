@@ -33,6 +33,7 @@ const FILE_TOOLS = new Set(['write', 'edit', 'str_replace_editor', 'apply_patch'
 export const SHELL_TOOLS: ReadonlySet<string> = new Set(['bash', 'pwsh', 'run_skill_command'])
 const RECURSIVE_BASH = /(?:^|[\s;&|(`!])(?:(?:e|f)?grep\b[^;&|\n]*\s(?:-[a-zA-Z]*[rR][a-zA-Z]*|--recursive|--dereference-recursive|--directories=recurse|-d\s*recurse)(?=[\s'"]|$)|(?:rg|ag|ack|tar|zip|7z|rsync|scp|zstd|gzip|base64|xxd|od|strings)\b|cp\b[^;&|\n]*\s-[a-zA-Z]*[rRa][a-zA-Z]*(?=\s|$)|find\b[^;&|\n]*\s-(?:exec|execdir|ok|fprint)\b|xargs\b)/
 const RECURSIVE_TOOL = /grep|search|ripgrep|find_in/i
+const RECURSIVE_PWSH = /\b(?:Get-ChildItem|gci|dir)\b[^;\n]*\s-(?:Recurse|r)\b/i
 
 /** What the main Session is told when it would wait: what it waits for comes to it, and a waiting step holds back the next. */
 const NO_WAIT = 'Reports, follow_up notices, new candidates and a background job\'s end with its output arrive by themselves as messages; '
@@ -40,7 +41,8 @@ const NO_WAIT = 'Reports, follow_up notices, new candidates and a background job
 /** What a main Session under `standard` is told when its command would wait the shell's default. */
 const DEFAULT_WAIT = 'This shell waits up to 60 seconds by default: pass timeoutMs of at most 30000, or run_in_background, '
   + 'as a waiting step holds back new candidates.'
-const NO_CREDENTIAL = 'DSH credential files (.credentials.yaml, .env, liveshare) cannot be read or modified by any Session.'
+const NO_CREDENTIAL = 'DSH credential files and Skill environment manifests cannot be read or modified by any Session. '
+  + 'For repository searches, set workdir to the repository or use an explicit repository search path.'
 const NO_CREDENTIAL_EXPORT = 'Repository credentials cannot be queried or exported by a Session; use normal git fetch/push or the repository API commands.'
 
 /** Git and gh can print their credential helpers' secrets without reading a protected file directly. */
@@ -141,10 +143,55 @@ function globToRe(pattern: string, P: typeof path): RegExp {
 const hasGlobChar = (token: string) => /[*?]|\[[^\]]+\]/.test(token)
 
 function credDirs(credPath: string, P: typeof path): string[] {
-  const root = P.dirname(credPath)
-  const out = [root]
-  for (let d = credPath; d !== root && P.dirname(d) !== d; d = P.dirname(d)) out.push(d)
+  const out = [credPath]
+  for (let d = P.dirname(credPath); ; d = P.dirname(d)) {
+    out.push(d)
+    if (P.dirname(d) === d) break
+  }
   return out
+}
+
+/** Keep quoted paths intact; this is a conservative probe, not a shell interpreter. */
+function credentialTokens(command: string): string[] {
+  return (command.match(/(?:[^\s;&|()<>`'"=]+|"[^"]*"|'[^']*')+/g) ?? [])
+    .map(token => token.replace(/['"]/g, ''))
+}
+
+/** Recognize the same recursive programs when invoked by quoted absolute paths or Windows .exe names. */
+function recursiveShell(command: string): boolean {
+  const normalized = command.replace(/"[^"]*"|'[^']*'|[^\s;&|()<>`]+/g, token => {
+    const name = token.replace(/^['"]|['"]$/g, '').split(/[\\/]/).at(-1)!.replace(/\.exe$/i, '')
+    return /^(?:rg|ag|ack|tar|zip|7z|rsync|scp|zstd|gzip|base64|xxd|od|strings|[ef]?grep|cp|find|xargs)$/i.test(name) ? name.toLowerCase() : token
+  })
+  return RECURSIVE_BASH.test(normalized) || RECURSIVE_PWSH.test(command)
+}
+
+/** Only ordinary standalone rg/grep commands can prove an explicit search scope narrower than cwd. */
+function explicitSearchRoots(command: string): string[] | undefined {
+  if (/[;&|()<>`\n$]/.test(command)) return undefined
+  const words = credentialTokens(command)
+  if (!/^(?:.*[\\/])?(?:rg|grep|egrep|fgrep)(?:\.exe)?$/i.test(words[0] ?? '')) return undefined
+  const values = new Set(['-e', '--regexp', '-f', '--file', '-g', '--glob', '--iglob', '-t', '--type', '-T', '--type-not',
+    '-m', '--max-count', '-A', '-B', '-C', '--after-context', '--before-context', '--context', '--encoding'])
+  const flags = new Set(['--hidden', '--no-ignore', '--no-ignore-vcs', '--no-ignore-dot', '--ignore-case', '--case-sensitive',
+    '--smart-case', '--line-number', '--with-filename', '--no-heading', '--heading', '--fixed-strings', '--word-regexp',
+    '--count', '--files-with-matches', '--files-without-match', '--recursive', '--dereference-recursive', '--json'])
+  const positionals: string[] = []
+  let explicitPattern = false, literal = false
+  for (let index = 1; index < words.length; index++) {
+    const word = words[index]!
+    if (!literal && word === '--') { literal = true; continue }
+    if (!literal && word.startsWith('-')) {
+      if (values.has(word)) {
+        if (words[++index] === undefined) return undefined
+        if (['-e', '--regexp', '-f', '--file'].includes(word)) explicitPattern = true
+      } else if (!flags.has(word) && !/^-[rRinIHhulsSvwFxq]+$/.test(word)) return undefined
+      continue
+    }
+    positionals.push(word)
+  }
+  const roots = explicitPattern ? positionals : positionals.slice(1)
+  return roots.length ? roots : undefined
 }
 
 /** Returns default DSH credential paths (`$DSH_HOME/.credentials.yaml`, `.env`, `liveshare`) when `DSH_HOME` or `HOME` is set. */
@@ -172,10 +219,19 @@ export function touchesCredential(call: GuardCall, creds: readonly string[], env
   const files = creds.map(c => P.resolve(c.replace(/[\\/]+$/, '')))
   const norm = (s: string) => win ? s.toLowerCase().replace(/\//g, '\\') : s
   const inCred = (p: string) => files.some(c => under(p, c, P))
-  const inDirRange = (p: string) => files.some(c => credDirs(c, P).some(d => P.relative(d, p) === ''))
+  const inDirRange = (p: string) => files.some(c => under(c, p, P))
   const globHit = (abs: string, recursive: boolean) => {
+    const firstGlob = abs.search(/[*?\[]/)
+    const lastStaticSeparator = Math.max(abs.lastIndexOf('/', firstGlob), win ? abs.lastIndexOf('\\', firstGlob) : -1)
+    if (lastStaticSeparator >= 0 && inCred(abs.slice(0, lastStaticSeparator + 1))) return true
+    // A glob can select a protected directory first, then any file below it (for example .*/**/*.tmp).
+    const prefixes: RegExp[] = []
+    for (let index = firstGlob; index < abs.length; index++) {
+      if (abs[index] === '/' || win && abs[index] === '\\') prefixes.push(globToRe(abs.slice(0, index), P))
+    }
     const re = globToRe(abs, P)
-    return files.some(c => re.test(c) || (recursive && credDirs(c, P).some(d => re.test(d))))
+    return files.some(c => re.test(c) || prefixes.some(prefix => prefix.test(c))
+      || (recursive && credDirs(c, P).some(d => re.test(d))))
   }
   const named = files.map(c => P.basename(c)).filter(b => b.startsWith('.') && b.toLowerCase() !== '.env')
   const roots = [...new Set(files.map(c => norm(P.dirname(c))))]
@@ -193,23 +249,27 @@ export function touchesCredential(call: GuardCall, creds: readonly string[], env
         if (/^($|[\\/\s;|&)}\],>])/.test(flat.slice(at + nc.length))) return true
       }
     }
-    const recursive = RECURSIVE_BASH.test(full)
+    const recursive = recursiveShell(full)
+    const explicitRoots = recursive ? explicitSearchRoots(full) : undefined
     const bases: string[] = [cwd ?? (win ? 'C:\\' : '/')]
     for (const m of full.matchAll(/(?:^|[;&|(\n!]|\b(?:then|do|else)\s)\s*(?:cd|pushd)\s+(['"]?)([^'";&|)\s]+)\1/g)) {
       bases.push(P.resolve(bases[0]!, m[2]!))
     }
     if (typeof args.workdir === 'string' && cwd) bases.push(cwd)
     if (bases.some(b => inCred(b))) return true
-    if (recursive && bases.some(b => inDirRange(b))) return true
+    if (recursive && !explicitRoots && bases.some(b => inDirRange(b))) return true
+    if (explicitRoots?.some(root => bases.some(base => {
+      const resolved = P.resolve(base, root)
+      return hasGlobChar(root) ? globHit(resolved, true) : inCred(resolved) || inDirRange(resolved)
+    }))) return true
 
-    const toks = full.split(/[\s;&|()<>`=]+/)
-      .map(t => t.replace(/^['"]+|['"]+$/g, '').replace(/^--?[\w-]+=/, ''))
+    const toks = credentialTokens(full)
       .filter(t => t && !t.startsWith('-') && !t.includes('$') && !/^[a-z]+:\/\//i.test(t))
     for (const t of toks) {
       for (const b of bases) {
         const resolved = P.resolve(b, t)
-        if (hasGlobChar(t)) { if (globHit(resolved, recursive)) return true; continue }
-        if (inCred(resolved) || (recursive && inDirRange(resolved))) return true
+        if (hasGlobChar(t)) { if (globHit(resolved, recursive && !explicitRoots)) return true; continue }
+        if (inCred(resolved) || (recursive && !explicitRoots && inDirRange(resolved))) return true
       }
     }
     const low = full.toLowerCase()

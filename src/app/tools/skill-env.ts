@@ -3,8 +3,10 @@
  * `skill_env` shows what is configured, never a secret's value; `run_skill_command` runs a shell command with those variables
  * set for that one call and removes every injected secret from what it returns.
  */
-import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
-import { delimiter, dirname, resolve } from 'node:path'
+import { chmodSync, closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { createHash, randomUUID } from 'node:crypto'
+import { basename, delimiter, dirname, join, resolve } from 'node:path'
+import { lockSync } from 'proper-lockfile'
 import type { SubprocessOutputReader, SubprocessRuntime } from '@deepseek-ai/dsh-subprocess'
 import { z } from 'zod'
 import { agentVariables, withoutDirectory, workerBin } from '../../infra/environment.ts'
@@ -39,20 +41,29 @@ export type SkillVariable = z.infer<typeof VariableSchema>
 export type SkillManifest = Record<string, SkillVariable[]>
 
 /** Reads the manifest on every use, so an edit applies at once. Missing files return `{}`; errors name where the file is wrong, never what it holds. */
-export function readSkillManifest(file: string): SkillManifest {
-  let raw: string
+function readManifestText(file: string): string | undefined {
   try {
-    raw = readFileSync(file, 'utf8')
+    return readFileSync(file, 'utf8')
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {}
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
     throw new Error('The Skill environment manifest cannot be read')
   }
+}
+
+function parseManifest(raw: string | undefined): SkillManifest {
+  if (raw === undefined) return {}
   let parsed: unknown
   try { parsed = JSON.parse(raw) } catch { throw new Error('The Skill environment manifest cannot be read as JSON') }
   const result = ManifestSchema.safeParse(parsed)
   if (!result.success) throw new Error(`The Skill environment manifest is invalid at ${[...new Set(result.error.issues.map(issue => issue.path.join('.')))].join(', ')}`)
   return result.data.skills
 }
+
+export function readSkillManifest(file: string): SkillManifest {
+  return parseManifest(readManifestText(file))
+}
+
+const revisionOf = (raw: string | undefined): string => createHash('sha256').update(raw === undefined ? 'missing' : `content:${raw}`).digest('hex')
 
 const present = (variable: SkillVariable): boolean => variable.value !== undefined && variable.value !== null && variable.value !== ''
 /** The text a variable has in a command's environment. */
@@ -69,54 +80,100 @@ export interface SkillEnvDisplayItem {
 }
 
 /** Reads the skill environment manifest for panel display, masking all secret values. */
-export function readSkillEnvView(file: string): { file: string; skills: Record<string, SkillEnvDisplayItem[]>; error?: string } {
+export function readSkillEnvView(file: string): { file: string; revision: string; skills: Record<string, SkillEnvDisplayItem[]>; error?: string } {
+  let revision = ''
   try {
-    const manifest = readSkillManifest(file)
+    const raw = readManifestText(file)
+    revision = revisionOf(raw)
+    const manifest = parseManifest(raw)
     return {
-      file,
+      file, revision,
       skills: Object.fromEntries(Object.entries(manifest).map(([name, vars]) => [name, vars.map(shown)])),
     }
   } catch (error) {
-    return { file, skills: {}, error: error instanceof Error ? error.message : String(error) }
+    return { file, revision, skills: {}, error: error instanceof Error ? error.message : String(error) }
   }
 }
 
-const SaveVariableSchema = VariableSchema.extend({ keepSecret: z.boolean().optional() })
-const SaveManifestSchema = z.object({ skills: z.record(z.string().trim().min(1), z.array(SaveVariableSchema)) }).strict()
+const SaveVariableSchema = VariableSchema.extend({ keepSecret: z.boolean().optional(), previousKey: z.string().min(1).optional() })
+const SaveManifestSchema = z.object({ baseRevision: z.string().min(1), skills: z.record(z.string().trim().min(1), z.array(SaveVariableSchema)) }).strict()
 export type SkillEnvSaveItem = z.infer<typeof SaveVariableSchema>
+export class SkillEnvConflict extends Error {}
+
+/** 原子保存的临时凭据目录；调用端必须与 manifest 一起纳入凭据保护。 */
+export const skillEnvPendingDir = (file: string): string => join(dirname(file), `.${basename(file)}.pending`)
+
+/** 同文件系统的专用凭据目录内完整落盘后再替换；任一步失败都不截断现有凭据。 */
+function replaceManifest(file: string, content: string): void {
+  const pending = skillEnvPendingDir(file)
+  try { mkdirSync(pending, { mode: 0o700 }) }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error }
+  const metadata = lstatSync(pending)
+  if (metadata.isSymbolicLink() || !metadata.isDirectory()) throw new Error('Skill environment pending path must be a real directory')
+  chmodSync(pending, 0o700)
+  const temporary = join(pending, `${randomUUID()}.tmp`)
+  let descriptor: number | undefined
+  let created = false
+  try {
+    descriptor = openSync(temporary, 'wx', 0o600)
+    created = true
+    writeFileSync(descriptor, content)
+    fsyncSync(descriptor)
+    closeSync(descriptor)
+    descriptor = undefined
+    renameSync(temporary, file)
+  } finally {
+    if (descriptor !== undefined) closeSync(descriptor)
+    if (created) {
+      try { unlinkSync(temporary) } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error }
+    }
+  }
+}
 
 /** Validates and writes the skill environment manifest, preserving existing secrets when `keepSecret` is true. */
-export function saveSkillManifest(file: string, raw: unknown): { file: string; skills: Record<string, SkillEnvDisplayItem[]>; error?: string } {
+export function saveSkillManifest(file: string, raw: unknown): ReturnType<typeof readSkillEnvView> {
   const parsed = SaveManifestSchema.safeParse(raw)
   if (!parsed.success) {
     throw new Error(`Invalid skill environment manifest at ${[...new Set(parsed.error.issues.map(issue => issue.path.join('.')))].join(', ')}`)
   }
-  let existing: SkillManifest = {}
-  try { existing = readSkillManifest(file) } catch { /* Overwriting an invalid or unreadable manifest starts fresh for non-kept values. */ }
-  const normalized: SkillManifest = {}
-  for (const [skillName, items] of Object.entries(parsed.data.skills)) {
-    const skill = skillName.trim()
-    const seen = new Set<string>()
-    const prevByKey = new Map((existing[skill] ?? []).map(item => [item.key, item]))
-    normalized[skill] = items.map(item => {
-      if (seen.has(item.key)) throw new Error(`Duplicate variable key ${item.key} in skill ${skill}`)
-      seen.add(item.key)
-      let value = item.value
-      if (item.type === 'secret' && item.keepSecret) {
-        value = prevByKey.get(item.key)?.value ?? ''
-      } else if (item.type === 'number') {
-        value = present(item) ? Number(item.value) : null
-      } else if (item.type === 'boolean') {
-        value = present(item) ? (item.value === true || item.value === 'true') : null
-      } else {
-        value = present(item) ? String(item.value) : ''
-      }
-      return { key: item.key, label: item.label.trim(), type: item.type, value }
-    })
-  }
   mkdirSync(dirname(file), { recursive: true })
-  writeFileSync(file, `${JSON.stringify({ skills: normalized }, null, 2)}\n`, { mode: 0o600 })
-  return readSkillEnvView(file)
+  let release: () => void
+  try { release = lockSync(file, { realpath: false }) }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ELOCKED') throw new SkillEnvConflict('Skill environment is being saved. Reload before saving.')
+    throw error
+  }
+  try {
+    const current = readManifestText(file)
+    if (revisionOf(current) !== parsed.data.baseRevision) throw new SkillEnvConflict('Skill environment changed. Reload before saving.')
+    let existing: SkillManifest = {}
+    try { existing = parseManifest(current) } catch { /* 可按内容版本显式修复损坏文件，但不能保留无法解析的秘密。 */ }
+    const normalized: SkillManifest = Object.create(null) as SkillManifest
+    for (const [skillName, items] of Object.entries(parsed.data.skills)) {
+      const skill = skillName.trim()
+      const seen = new Set<string>()
+      const prevByKey = new Map((existing[skill] ?? []).map(item => [item.key, item]))
+      normalized[skill] = items.map(item => {
+        if (seen.has(item.key)) throw new Error(`Duplicate variable key ${item.key} in skill ${skill}`)
+        seen.add(item.key)
+        let value = item.value
+        if (item.type === 'secret' && item.keepSecret) {
+          const previous = prevByKey.get(item.previousKey ?? item.key)
+          if (previous?.type !== 'secret') throw new SkillEnvConflict(`Cannot preserve secret ${item.key} in skill ${skill}. Reload before saving.`)
+          value = previous.value ?? ''
+        } else if (item.type === 'number') {
+          value = present(item) ? Number(item.value) : null
+        } else if (item.type === 'boolean') {
+          value = present(item) ? (item.value === true || item.value === 'true') : null
+        } else {
+          value = present(item) ? String(item.value) : ''
+        }
+        return { key: item.key, label: item.label.trim(), type: item.type, value }
+      })
+    }
+    replaceManifest(file, `${JSON.stringify({ skills: normalized }, null, 2)}\n`)
+    return readSkillEnvView(file)
+  } finally { release() }
 }
 
 /** What skill_env shows of a variable: its value, except that of a secret, which only shows whether it is set. */

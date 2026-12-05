@@ -29,7 +29,9 @@ it('displays skill environment variables with secrets masked, allows editing and
   expect(page).toContain('DSH_SUPERAGENT_BASE_BRANCH')
   expect(page).toContain('dev')
 
-  // Edit existing region value and add a new skill group, then save.
+  // Click Edit on the DEPLOY_REGION row, update its value, add a new skill group, then save.
+  const editButtons = Array.from(document.querySelectorAll('button')).filter(el => el.textContent === '编辑')
+  await click(editButtons[1]!)
   const regionInput = Array.from(document.querySelectorAll('input')).find(el => el.value === 'cn-hangzhou')!
   await type(regionInput, 'us-west-2')
   const newSkillInput = document.querySelector(`input[placeholder="${zh.envNewSkillPlaceholder}"]`) as HTMLInputElement

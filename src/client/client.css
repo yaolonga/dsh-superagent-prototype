@@ -315,9 +315,12 @@ div.dt-preview-head { color: var(--dsw-alias-label-secondary); }
 .dt-table th { text-align: left; font-weight: 400; color: var(--dsw-alias-label-caption); padding: 2px 8px 2px 0; }
 .dt-table td { padding: 4px 8px 4px 0; border-top: 0.5px solid var(--dsw-alias-border-l3); vertical-align: top; color: var(--dsw-alias-label-secondary); overflow-wrap: anywhere; }
 .dt-env-table td { vertical-align: middle; padding: 6px 8px 6px 0; }
-.dt-env-table .dt-input, .dt-env-table .dt-select { width: 100%; }
+.dt-env-actions { display: flex; justify-content: flex-end; gap: 4px; white-space: nowrap; }
+.dt-env-editor { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border-radius: 10px; background: var(--dsw-alias-bg-layer-2, rgba(0, 0, 0, 0.02)); border: 0.5px solid var(--dsw-alias-border-l3); }
+.dt-env-grid { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1.2fr) 96px; gap: 8px; align-items: center; }
+.dt-env-grid .dt-input, .dt-env-grid .dt-select { width: 100%; min-width: 0; }
 .dt-env-secret { display: flex; align-items: center; gap: 8px; }
-.dt-env-secret .dt-input { flex: 1; min-width: 140px; }
+.dt-env-secret .dt-input { flex: 1; min-width: 0; }
 @container (max-width: 640px) {
   .dt-settings { grid-template-columns: 1fr; gap: 12px; }
   .dt-settings-nav { position: static; flex-direction: row; flex-wrap: wrap; }

@@ -29,6 +29,8 @@ const SLEEP = /(?:^|[;&|({!`\n]|\b(?:do|then|else|elif|if|while|until|time|exec|
 const COMMAND_POS = '(?:^|[;&|({!`\\n]|\\b(?:do|then|else|elif|if|while|until|time|exec|nohup|command|env)\\s)\\s*(?:\\S*\\/)?'
 const WRITE_OPS = /(>|\btee\b|\bsed\b[^|;&]*\s-i|\bmv\b|\bcp\b|\brm\b|\brsync\b|\btruncate\b|\bdd\b|\bsqlite3\b|\bln\b|\bchmod\b|\bchown\b|\btouch\b|\binstall\b|\bpython3?\b|\bnode\b|\bperl\b|\bruby\b|\bdeno\b|\bbun\b|\bunzip\b|\btar\b|\bpatch\b)/
 const FILE_TOOLS = new Set(['write', 'edit', 'str_replace_editor', 'apply_patch'])
+/** Tools that run a shell command: DSH's shells, and the host's own run_skill_command, which takes the same `command` and `workdir`. */
+export const SHELL_TOOLS: ReadonlySet<string> = new Set(['bash', 'pwsh', 'run_skill_command'])
 const RECURSIVE_BASH = /(?:^|[\s;&|(`!])(?:(?:e|f)?grep\b[^;&|\n]*\s(?:-[a-zA-Z]*[rR][a-zA-Z]*|--recursive|--dereference-recursive|--directories=recurse|-d\s*recurse)(?=[\s'"]|$)|(?:rg|ag|ack|tar|zip|7z|rsync|scp|zstd|gzip|base64|xxd|od|strings)\b|cp\b[^;&|\n]*\s-[a-zA-Z]*[rRa][a-zA-Z]*(?=\s|$)|find\b[^;&|\n]*\s-(?:exec|execdir|ok|fprint)\b|xargs\b)/
 const RECURSIVE_TOOL = /grep|search|ripgrep|find_in/i
 
@@ -180,7 +182,7 @@ export function touchesCredential(call: GuardCall, creds: readonly string[], env
   const args = asRecord(call.arguments)
   const cwd = call.cwd
 
-  if (call.name === 'bash' || call.name === 'pwsh') {
+  if (SHELL_TOOLS.has(call.name)) {
     const command = args.command
     if (typeof command !== 'string') return false
     const full = expandVars(command, env)
@@ -232,10 +234,11 @@ export function touchesCredential(call: GuardCall, creds: readonly string[], env
 /** Enforces orchestrator no-wait rules so steps never block new candidates or relays. */
 export function noWait(call: Pick<GuardCall, 'name' | 'arguments'>, routed: boolean): string | undefined {
   const args = asRecord(call.arguments)
-  if (call.name === 'bash') {
+  if (call.name === 'bash' || call.name === 'run_skill_command') {
     const sleeps = typeof args.command === 'string' && SLEEP.test(args.command)
     if (sleeps || typeof args.timeoutMs === 'number' && args.timeoutMs > 30_000) return NO_WAIT
-    if (args.timeoutMs === undefined && args.run_in_background !== true && !routed) return DEFAULT_WAIT
+    // run_skill_command has no background mode, and waits at most 30 seconds for the main Session whatever it passes.
+    if (call.name === 'bash' && args.timeoutMs === undefined && args.run_in_background !== true && !routed) return DEFAULT_WAIT
   }
   if (call.name === 'job_output' && args.wait === true && (typeof args.timeout_ms === 'number' ? args.timeout_ms > 5_000 : !routed)) {
     return NO_WAIT
@@ -278,7 +281,7 @@ export function guardDecision(call: GuardCall, cfg: GuardConfig): string | undef
   const P = cfg.pathImpl ?? path
   const cwd = effectiveCwd(call, env, P)
 
-  if ((call.name === 'bash' || call.name === 'pwsh') && typeof asRecord(call.arguments).command === 'string'
+  if (SHELL_TOOLS.has(call.name) && typeof asRecord(call.arguments).command === 'string'
     && exportsCredential(asRecord(call.arguments).command as string)) return NO_CREDENTIAL_EXPORT
 
   if (cfg.credentialPaths?.length && touchesCredential({ ...call, cwd }, cfg.credentialPaths, env, P)) {
@@ -291,7 +294,7 @@ export function guardDecision(call: GuardCall, cfg: GuardConfig): string | undef
   }
 
   const allow = cfg.allowPaths ?? []
-  if ((call.name === 'bash' || call.name === 'pwsh')) {
+  if (SHELL_TOOLS.has(call.name)) {
     const command = asRecord(call.arguments).command
     if (typeof command === 'string') {
       const expanded = expandVars(command, env)

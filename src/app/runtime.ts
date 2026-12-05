@@ -50,6 +50,7 @@ import { sourceContextOf, type SourceContextDeps } from './source-context.ts'
 import type { ResourceHost } from './resources.ts'
 import { mainTools, type MainToolsHost } from './tools/main.ts'
 import { executorTools, type ExecutorToolsHost } from './tools/executor.ts'
+import { skillEnvTools } from './tools/skill-env.ts'
 
 // Source plugins interact with dsh-superagent exclusively through the `SourceHost` service interface.
 declare module '@deepseek-ai/cordis' { interface Context { orchestrator: SourceHost } }
@@ -129,9 +130,13 @@ export class Runtime extends Service implements SourceHost {
         dingtalkPageSize: () => dingtalkSettings(sources).readPageSize, sourceLink: link }
       const sessions = this.sessions = new Sessions({ context: ctx, store, prompts, effects, health: board.claim('models'), masterId,
         stateDir: machine.stateDir, lifetime: this.lifetime,
+        ...machine.skillEnvFile ? { skillEnvFile: machine.skillEnvFile } : {},
         closing: () => this.closing(), environment,
         repositoryMatches: ticket => executionMatchesDeployment(ticket, store.triggers.get(ticket.origin.triggerId), setup.configured() ? setup.deployment : undefined),
-        tools: (agent, ticket) => ticket ? executorTools(this.toolHost, ticket) : mainTools(this.toolHost, agent) })
+        tools: (agent, ticket) => [...ticket ? executorTools(this.toolHost, ticket) : mainTools(this.toolHost, agent),
+          // The main Session and every worker may use the controlled Skill environment, when the operator configured a manifest.
+          ...machine.skillEnvFile ? skillEnvTools({ file: machine.skillEnvFile, stateDir: machine.stateDir, subprocess: ctx.subprocess, lifetime: this.lifetime },
+            ticket ? 'worker' : 'orchestrator', () => ticket ? store.tickets.get(ticket.id)?.execution?.directory : undefined) : []] })
       const policyChanged: EngineForSettings['policyChanged'] = (from, to, effects) => { this.engine.policyChanged(from, to, effects) }
       this.settings = new Settings({ store, sources, engine: { policyChanged }, health: board, context: ctx, lifetime: this.lifetime, sessions,
         sourceHost: this, setup, requestPass: () => { this.passes.request() } })

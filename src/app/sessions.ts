@@ -22,6 +22,7 @@ import type { Store } from './store.ts'
 import { KV } from '../kv.ts'
 import { defaultCredentialPaths, repositoryCredentialPaths, fileToolTarget, guardAllowPaths, guardDecision, type GuardRole } from './guard.ts'
 import type { RegisterTool, Tool } from './tools/tool.ts'
+import { SKILL_ENV_GUIDANCE } from './tools/skill-env.ts'
 
 /** Host dependencies used by `Sessions`. */
 export interface SessionsHost {
@@ -34,6 +35,8 @@ export interface SessionsHost {
   readonly health: HealthEntry
   readonly masterId: string
   readonly stateDir?: string
+  /** Skill environment manifest: protected from every tool, and the reason the prompt names skill_env and run_skill_command. */
+  readonly skillEnvFile?: string
   readonly lifetime: AbortSignal
   closing(): boolean
   /** Execution environment variables for `ticket`, rendered into its worker's system prompt. */
@@ -237,7 +240,7 @@ export class Sessions {
       const version = this.promptFor(agent, context.signal !== undefined)
       const current = ticket && host.store.tickets.get(ticket.id)
       const composed = host.prompts.compose(version.config, master ? 'orchestrator' : 'worker', current ? host.environment(current) : undefined)
-      return `[dsh-superagent prompt revision ${version.revision}]\n${composed}\n${current ? mandateInstructions(current.mandate) : ''}`
+      return `[dsh-superagent prompt revision ${version.revision}]\n${composed}\n${current ? mandateInstructions(current.mandate) : ''}${host.skillEnvFile ? `\n${SKILL_ENV_GUIDANCE}` : ''}`
     }, ...(master ? { complete: true } : {}) }))
     // A recreated skill scope (e.g. after the skills service restarts) starts empty, so reset `binding.skills` before rebinding.
     const skillScope = agent.ctx.inject(['skills'], scope => {
@@ -264,15 +267,16 @@ export class Sessions {
     const settings = this.host.store.settings()
     const stateDir = this.host.stateDir
     const cwd = ticket?.execution?.directory ?? stateDir
+    const skillEnvFile = this.host.skillEnvFile
     const denied = guardDecision({
       name: execution.name,
       arguments: execution.arguments,
       role,
       cwd,
     }, {
-      protectedPaths: stateDir ? [stateDir] : [],
+      protectedPaths: [...stateDir ? [stateDir] : [], ...skillEnvFile ? [skillEnvFile] : []],
       allowPaths: stateDir ? guardAllowPaths(settings, stateDir) : [],
-      credentialPaths: [...defaultCredentialPaths(), ...(stateDir ? repositoryCredentialPaths(stateDir) : [])],
+      credentialPaths: [...defaultCredentialPaths(), ...(stateDir ? repositoryCredentialPaths(stateDir) : []), ...skillEnvFile ? [skillEnvFile] : []],
       blockedCommands: settings.executor.blockedCommands,
       routed: role === 'orchestrator' ? this.routed(agent) : undefined,
     })

@@ -1822,3 +1822,22 @@ it('keeps the Policy the main Session judges by in its prompt, after admission a
   expect(policy()).toContain('No rule is enabled: a proactive candidate can only be ignored.')
   expect(policy()).toContain('The accept mode and the rules decide proactive candidates only')
 })
+
+it('exposes skill_env and run_skill_command to both orchestrator and worker when skillEnvFile is configured, and protects the manifest', async () => {
+  const manifestPath = join(directory, 'skill-env.json')
+  writeFileSync(manifestPath, JSON.stringify({ skills: { demo: [{ key: 'DEMO_TOKEN', label: 'Demo', type: 'secret', value: 'sec-123' }] } }))
+  const next = await restart({ skillEnvFile: manifestPath })
+  await next.ready
+  next.sources.register(feishuKind); next.sources.register(githubKind)
+  next.store.saveSettings({ ...next.store.settings(), policy: { ...next.store.settings().policy, sources: { feishu: { allowed: [{ id: MEMBER, name: 'Alice' }], syncChat: CHAT }, github: { allowed: [{ id: 'alice' }] } } }, eval: { ...next.store.settings().eval, mode: 'auto' }, sources: { github: { enabled: true, config: { repository: 'acme/widgets', cli: AGENT() } }, feishu: { enabled: true, config: { cli: BOT(), chats: [{ chatId: CHAT, listen: 'all' }], directMessages: true } } } })
+  const { sessionId } = await acceptedTicket()
+  expect(tools.get(next.masterId)!.has('skill_env')).toBe(true)
+  expect(tools.get(next.masterId)!.has('run_skill_command')).toBe(true)
+  expect(tools.get(sessionId)!.has('skill_env')).toBe(true)
+  expect(tools.get(sessionId)!.has('run_skill_command')).toBe(true)
+  expect((sections.get(next.masterId)!.text as (context: object) => string)({})).toContain('run_skill_command')
+  expect((sections.get(sessionId)!.text as (context: object) => string)({})).toContain('run_skill_command')
+  expect(guards.get(next.masterId)!({ name: 'read', arguments: { file_path: manifestPath } })).toContain('credential')
+  expect(guards.get(sessionId)!({ name: 'bash', arguments: { command: `cat ${manifestPath}` } })).toContain('credential')
+  expect(guards.get(sessionId)!({ name: 'run_skill_command', arguments: { command: `cat ${manifestPath}` } })).toContain('credential')
+})

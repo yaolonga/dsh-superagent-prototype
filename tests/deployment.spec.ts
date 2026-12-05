@@ -49,6 +49,8 @@ describe('configuration schema', () => {
       .toEqual({ stateDir: join(dir, 'state'), promptMaxChars: 100000, admissionContextMaxPages: 10, admissionContextTimeoutMs: 15000 })
     expect(() => Config(minimal({ stateDir: 'relative/dir' }))).toThrow()
     expect(() => Config(minimal({ stateDir: '~/dir' }))).toThrow()
+    expect(machineOf(Config(minimal({ skillEnvFile: '/etc/skill-env.json' }))).skillEnvFile).toBe('/etc/skill-env.json')
+    expect(() => machineOf(Config(minimal({ skillEnvFile: 'relative/skill-env.json' })))).toThrow('skillEnvFile must be an absolute path')
   })
   it('names keys the configuration does not define, and where the values of older keys live now', () => {
     const raw = minimal({ repository: 'acme/widgets', repositoryPath: '/srv/widgets', blockedCommands: [], author: { name: 'Alice' }, extra: 1 })

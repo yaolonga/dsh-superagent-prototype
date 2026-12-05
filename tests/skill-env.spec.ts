@@ -95,6 +95,19 @@ describe('skill_env', () => {
     writeFileSync(file, JSON.stringify({ skills: { bad: [{ key: 'N', label: '', type: 'number', value: 'not-a-number' }] } }))
     expect(() => readSkillManifest(file)).toThrow('invalid at skills.bad.0')
   })
+
+  it('returns empty skills when the manifest file does not exist (ENOENT)', async () => {
+    const missing = join(dir, 'credentials', 'skill-env.json')
+    expect(readSkillManifest(missing)).toEqual({})
+    const missingHost: SkillEnvHost = { file: missing, stateDir: join(dir, 'state'), subprocess: realRuntime(), lifetime: new AbortController().signal }
+    const missingTools = Object.fromEntries(skillEnvTools(missingHost, 'worker', () => join(dir, 'state')).map(t => [t.name, t]))
+    const execTool = (name: string, args: unknown) => missingTools[name]!.execute(missingTools[name]!.schema.parse(args), new AbortController().signal)
+    expect(await execTool('skill_env', {})).toEqual({ skills: {} })
+    await expect(execTool('run_skill_command', { command: 'true', skills: ['missing'] })).rejects.toThrow('Unknown skill missing')
+    if (posix) {
+      expect(await execTool('run_skill_command', { command: 'echo ok' })).toMatchObject({ exit_code: 0, stdout: 'ok\n', skills: [] })
+    }
+  })
 })
 
 describe('run_skill_command', () => {
@@ -219,5 +232,14 @@ describe('the guard over skill environment tools', () => {
 
   it('refuses repository credential exports through run_skill_command', () => {
     expect(guardDecision(call('run_skill_command', { command: 'gh auth token' }), config())).toContain('Repository credentials')
+  })
+
+  it('allows router recursive reads under stateDir while blocking direct access to credentials/skill-env.json', () => {
+    const defaultManifest = join(stateDir, 'credentials', 'skill-env.json')
+    const cfg = { protectedPaths: [stateDir, defaultManifest], allowPaths: ['/work'], credentialPaths: [defaultManifest] }
+    expect(guardDecision({ name: 'bash', arguments: { command: 'rg foo', timeoutMs: 10_000 }, role: 'orchestrator', cwd: stateDir }, cfg)).toBeUndefined()
+    expect(guardDecision({ name: 'grep', arguments: { pattern: 'foo', path: stateDir }, role: 'orchestrator', cwd: stateDir }, cfg)).toBeUndefined()
+    expect(guardDecision({ name: 'read', arguments: { file_path: defaultManifest }, role: 'orchestrator', cwd: stateDir }, cfg)).toContain('credential')
+    expect(guardDecision({ name: 'bash', arguments: { command: `cat ${defaultManifest}` }, role: 'orchestrator', cwd: stateDir }, cfg)).toContain('credential')
   })
 })

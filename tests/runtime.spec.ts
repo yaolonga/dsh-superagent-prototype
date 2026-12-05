@@ -1840,4 +1840,12 @@ it('exposes skill_env and run_skill_command to both orchestrator and worker when
   expect(guards.get(next.masterId)!({ name: 'read', arguments: { file_path: manifestPath } })).toContain('credential')
   expect(guards.get(sessionId)!({ name: 'bash', arguments: { command: `cat ${manifestPath}` } })).toContain('credential')
   expect(guards.get(sessionId)!({ name: 'run_skill_command', arguments: { command: `cat ${manifestPath}` } })).toContain('credential')
+
+  // Without explicit skillEnvFile, default <stateDir>/credentials/skill-env.json is used and protected.
+  const def = await restart()
+  await def.ready
+  const defaultManifest = join(directory, 'credentials', 'skill-env.json')
+  expect(tools.get(def.masterId)!.has('skill_env')).toBe(true)
+  expect(guards.get(def.masterId)!({ name: 'read', arguments: { file_path: defaultManifest } })).toContain('credential')
+  expect(guards.get(def.masterId)!({ name: 'bash', arguments: { command: 'rg foo' } })).toBeUndefined()
 })

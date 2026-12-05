@@ -267,7 +267,7 @@ export class Sessions {
     const settings = this.host.store.settings()
     const stateDir = this.host.stateDir
     const cwd = ticket?.execution?.directory ?? stateDir
-    const skillEnvFile = this.host.skillEnvFile
+    const skillEnvFile = this.host.skillEnvFile ?? (stateDir ? path.join(stateDir, 'credentials', 'skill-env.json') : undefined)
     const denied = guardDecision({
       name: execution.name,
       arguments: execution.arguments,

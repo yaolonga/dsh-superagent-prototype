@@ -23,7 +23,7 @@ export const Config = s.object({
     .description('Pages of thread context one assessment may read.').volatile(),
   admissionContextTimeoutMs: s.number().min(LIMITS.admissionContextTimeoutMs.min).max(LIMITS.admissionContextTimeoutMs.max).step(1)
     .default(15000).description('Time limit of one context read during an assessment, in milliseconds.').volatile(),
-  skillEnvFile: s.string().default('').description('Optional absolute path of the Skill environment manifest, a JSON file the operator controls. Empty turns the skill_env and run_skill_command tools off.'),
+  skillEnvFile: s.string().default('').description('Optional absolute path of the Skill environment manifest, a JSON file the operator controls. Defaults to <stateDir>/credentials/skill-env.json.'),
 })
 export type DeploymentConfig = ReturnType<typeof Config>
 export interface Machine {
@@ -31,8 +31,8 @@ export interface Machine {
   promptMaxChars: Volatile<number>
   admissionContextMaxPages: Volatile<number>
   admissionContextTimeoutMs: Volatile<number>
-  /** Absolute path of the Skill environment manifest; absent when the skill environment tools are off. */
-  skillEnvFile?: string
+  /** Absolute path of the Skill environment manifest. */
+  skillEnvFile: string
 }
 const MOVED: Record<string, string> = {
   repository: 'on the GitHub Source', branchPrefix: 'in the prepare command of the Execution settings', github: 'on the GitHub Source',
@@ -45,9 +45,10 @@ export function machineOf(config: DeploymentConfig): Machine {
   const unknown = Object.keys(config).filter(key => !(key in (Config.dict ?? {})))
   if (unknown.length) throw new Error(`dsh-superagent configuration has keys it does not use: ${unknown.map(key => MOVED[key] ? `${key} (now ${MOVED[key]})` : key).join(', ')}; docs/006-deployment.md lists the keys`)
   const { stateDir, promptMaxChars, admissionContextMaxPages, admissionContextTimeoutMs } = config
-  const skillEnvFile = config.skillEnvFile?.trim() ?? ''
-  if (skillEnvFile && !isAbsolute(skillEnvFile)) throw new Error('dsh-superagent configuration key skillEnvFile must be an absolute path')
-  return { stateDir, promptMaxChars, admissionContextMaxPages, admissionContextTimeoutMs, ...(skillEnvFile ? { skillEnvFile } : {}) }
+  const rawSkillEnvFile = config.skillEnvFile?.trim() ?? ''
+  if (rawSkillEnvFile && !isAbsolute(rawSkillEnvFile)) throw new Error('dsh-superagent configuration key skillEnvFile must be an absolute path')
+  const skillEnvFile = rawSkillEnvFile || join(stateDir, 'credentials', 'skill-env.json')
+  return { stateDir, promptMaxChars, admissionContextMaxPages, admissionContextTimeoutMs, skillEnvFile }
 }
 
 export const GithubAccountsSchema = z.object({

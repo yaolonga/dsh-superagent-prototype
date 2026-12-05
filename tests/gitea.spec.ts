@@ -49,7 +49,7 @@ describe('ForgeProvider strategy & Gitea support', () => {
     })
 
     const dep = await resolveDeployment(
-      { stateDir: '/tmp/state', promptMaxChars: {} as never, admissionContextMaxPages: {} as never, admissionContextTimeoutMs: {} as never },
+      { stateDir: '/tmp/state', promptMaxChars: {} as never, admissionContextMaxPages: {} as never, admissionContextTimeoutMs: {} as never, skillEnvFile: '' },
       { provider: 'gitea', repository: 'team/demo', baseUrl: 'https://git.example.com/', token: 'tok_123' },
       async () => { throw new Error('gh CLI probe must not be called for Gitea') },
     )
@@ -225,13 +225,13 @@ describe('ForgeProvider strategy & Gitea support', () => {
     expect(notices[0]!.text).toContain('https://git.example.com/a/b/pulls/9')
 
     const envVals = repositoryKind.environment!.values({
-      deployment: { stateDir: '/s', promptMaxChars: {} as never, admissionContextMaxPages: {} as never, admissionContextTimeoutMs: {} as never, provider: 'gitea', repository: 'a/b', github: { cli: '', login: 'bot', noreply: '' }, gitea: { baseUrl: 'https://git.example.com', token: 'tok', login: 'bot', noreply: '' } },
+      deployment: { stateDir: '/s', promptMaxChars: {} as never, admissionContextMaxPages: {} as never, admissionContextTimeoutMs: {} as never, skillEnvFile: '', provider: 'gitea', repository: 'a/b', github: { cli: '', login: 'bot', noreply: '' }, gitea: { baseUrl: 'https://git.example.com', token: 'tok', login: 'bot', noreply: '' } },
       config: cfg,
     })
     expect(envVals.DSH_SUPERAGENT_GITEA_URL).toBe('https://git.example.com')
     expect(envVals.DSH_SUPERAGENT_BASE_BRANCH).toBe('')
     const withBase = repositoryKind.environment!.values({
-      deployment: { stateDir: '/s', promptMaxChars: {} as never, admissionContextMaxPages: {} as never, admissionContextTimeoutMs: {} as never, provider: 'gitea', repository: 'a/b', baseBranch: 'dev', github: { cli: '', login: 'bot', noreply: '' }, gitea: { baseUrl: 'https://git.example.com', token: 'tok', login: 'bot', noreply: '' } },
+      deployment: { stateDir: '/s', promptMaxChars: {} as never, admissionContextMaxPages: {} as never, admissionContextTimeoutMs: {} as never, skillEnvFile: '', provider: 'gitea', repository: 'a/b', baseBranch: 'dev', github: { cli: '', login: 'bot', noreply: '' }, gitea: { baseUrl: 'https://git.example.com', token: 'tok', login: 'bot', noreply: '' } },
       config: cfg,
     })
     expect(withBase.DSH_SUPERAGENT_BASE_BRANCH).toBe('dev')

@@ -38,10 +38,17 @@ const ManifestSchema = z.looseObject({ skills: z.record(z.string(), z.array(Vari
 export type SkillVariable = z.infer<typeof VariableSchema>
 export type SkillManifest = Record<string, SkillVariable[]>
 
-/** Reads the manifest on every use, so an edit applies at once. Errors name where the file is wrong, never what it holds. */
+/** Reads the manifest on every use, so an edit applies at once. Missing files return `{}`; errors name where the file is wrong, never what it holds. */
 export function readSkillManifest(file: string): SkillManifest {
+  let raw: string
+  try {
+    raw = readFileSync(file, 'utf8')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {}
+    throw new Error('The Skill environment manifest cannot be read')
+  }
   let parsed: unknown
-  try { parsed = JSON.parse(readFileSync(file, 'utf8')) } catch { throw new Error('The Skill environment manifest cannot be read as JSON') }
+  try { parsed = JSON.parse(raw) } catch { throw new Error('The Skill environment manifest cannot be read as JSON') }
   const result = ManifestSchema.safeParse(parsed)
   if (!result.success) throw new Error(`The Skill environment manifest is invalid at ${[...new Set(result.error.issues.map(issue => issue.path.join('.')))].join(', ')}`)
   return result.data.skills
@@ -53,8 +60,29 @@ function envText(variable: SkillVariable): string {
   if (variable.type === 'boolean') return String(variable.value === true || variable.value === 'true')
   return variable.type === 'number' ? String(Number(variable.value)) : String(variable.value)
 }
+export interface SkillEnvDisplayItem {
+  key: string
+  label: string
+  type: 'text' | 'secret' | 'number' | 'boolean'
+  value?: string | number | boolean | null
+  configured?: boolean
+}
+
+/** Reads the skill environment manifest for panel display, masking all secret values. */
+export function readSkillEnvView(file: string): { file: string; skills: Record<string, SkillEnvDisplayItem[]>; error?: string } {
+  try {
+    const manifest = readSkillManifest(file)
+    return {
+      file,
+      skills: Object.fromEntries(Object.entries(manifest).map(([name, vars]) => [name, vars.map(shown)])),
+    }
+  } catch (error) {
+    return { file, skills: {}, error: error instanceof Error ? error.message : String(error) }
+  }
+}
+
 /** What skill_env shows of a variable: its value, except that of a secret, which only shows whether it is set. */
-function shown(variable: SkillVariable): Record<string, unknown> {
+function shown(variable: SkillVariable): SkillEnvDisplayItem {
   const head = { key: variable.key, label: variable.label, type: variable.type }
   if (variable.type === 'secret') return { ...head, configured: present(variable) }
   if (variable.type === 'number') return { ...head, value: present(variable) ? Number(variable.value) : null }

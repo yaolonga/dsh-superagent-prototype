@@ -20,7 +20,8 @@ import type { Sessions } from './sessions.ts'
 import type { Store } from './store.ts'
 import type { TextCache } from './cache.ts'
 import type { LinkTarget, ViewHost } from './views/records.ts'
-import type { Variable } from './execution-environment.ts'
+import { environmentOf, type Variable } from './execution-environment.ts'
+import { readSkillEnvView } from './tools/skill-env.ts'
 import { policyHistory } from './settings-history.ts'
 import { overview } from './views/overview.ts'
 import { settingsView } from './views/settings.ts'
@@ -131,6 +132,15 @@ function promptsView(runtime: HttpHost, revision: number | undefined, offset: nu
 }
 export type PromptsView = ReturnType<typeof promptsView>
 
+function skillEnvPage(runtime: HttpHost) {
+  const manifest = readSkillEnvView(runtime.machine.skillEnvFile)
+  const execution = runtime.configured()
+    ? environmentOf({ deployment: runtime.deployment, sources: runtime.sources, settings: runtime.store.settings() })
+    : []
+  return { ...manifest, execution }
+}
+export type SkillEnvPageView = ReturnType<typeof skillEnvPage>
+
 interface Input<K extends keyof Api> {
   params: RouteParams<K>; query: Record<string, string>; body: (maxBytes?: number) => Promise<unknown>
 }
@@ -211,6 +221,7 @@ function routes(runtime: HttpHost): Routes {
     'POST setup/check': () => { runtime.checkSetup(); return { restarting: true } },
     'GET models': () => runtime.models(),
     'GET prompts': ({ query }) => { const { revision, offset } = PromptsQuery.parse(query); return promptsView(runtime, revision, offset) },
+    'GET skill-env': () => skillEnvPage(runtime),
     'PUT prompts': async input => {
       const request = z.object({ config: z.unknown(), baseRevision: z.number().int().nonnegative() }).parse(await promptBody(input))
       return savePrompts(runtime, request.config, request.baseRevision, 'panel')

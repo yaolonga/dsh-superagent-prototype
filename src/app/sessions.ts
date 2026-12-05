@@ -66,12 +66,14 @@ declare module '@deepseek-ai/cordis' {
 }
 /**
  * The DSH tools an Executor Session works with: files, search, the shell and its jobs, the web, skills, its todo list and
- * subagents. It gets no other tool the profile has, whenever it was registered: none that asks or shows a person something,
+ * subagents, and the MCP tools (`mcp__*`) the profile mounted. It gets no other tool the profile has, whenever it was registered: none that asks or shows a person something,
  * changes the profile, schedules work or starts goals outside the worker slots, the pause and a person's hold, starts or
  * messages other Sessions, or edits documents.
  */
 const WORK_TOOLS = ['read', 'write', 'edit', 'read_image', 'glob', 'grep', 'bash', 'pwsh', 'job_output', 'job_list', 'job_kill', 'web_search',
   'web_fetch', 'skill', 'todo_write', 'subagent', 'list_subagent_models', 'send_message', 'list_agents', 'interrupt_agent']
+/** Prefix of the tools `@deepseek-ai/dsh-mcp-client` registers, written `mcp__<server>__<tool>`; the host profile chooses which MCP servers exist. */
+const MCP_TOOL_PREFIX = 'mcp__'
 
 /**
  * Creates and decorates orchestrator and worker DSH `Agent` sessions with role models, system prompt sections from `Prompts`, runtime skills, and restricted tool sets.
@@ -303,13 +305,16 @@ export class Sessions {
   /**
    * An Executor Session's tools: only the profile's work tools, which DSH requires to be known, and none once its ticket
    * ended. A failed or blocked worker keeps its tools, so a person may continue it in its Session; only automated input waits
-   * (see the executor). Read inherited tools through the parent scope, which includes the preset's tools. The global view
+   * (see the executor), plus the `mcp__*` tools the profile mounted. Read inherited tools through the parent scope, which includes the preset's tools. The global view
    * misses preset tools; the agent's own view also includes local tools such as subagent, which restrict refuses to name.
    */
   private workOnly(agent: Agent, ticketId: string): (() => void)[] {
     const store = this.host.store
     const parent = scopeParentOf(agent)
-    const allow = WORK_TOOLS.filter(name => agent.ctx.tools.get(name, parent))
+    // MCP tools are mounted per profile, so they are found among the tools this scope inherits rather than listed here; only
+    // names the parent scope resolves are passed on, since `restrict` refuses a name it does not know.
+    const mcp = agent.ctx.tools.schemas(parent).map(schema => schema.name).filter(name => name.startsWith(MCP_TOOL_PREFIX) && agent.ctx.tools.get(name, parent))
+    const allow = [...new Set([...WORK_TOOLS.filter(name => agent.ctx.tools.get(name, parent)), ...mcp])]
     return [agent.ctx.tools.restrict({ allow }), agent.ctx.tools.guard(execution => {
       const current = store.tickets.get(ticketId)
       if (!current || !liveTicket(current)) return 'Ticket ended; new work needs a new authorized ticket'

@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { SENSITIVE_ENV_PATTERN, type SubprocessRuntime } from '@deepseek-ai/dsh-subprocess'
 import { guardDecision } from '../src/app/guard.ts'
-import { readSkillManifest, redact, skillEnvTools, SKILL_ENV_GUIDANCE, type SkillEnvHost } from '../src/app/tools/skill-env.ts'
+import { readSkillManifest, redact, saveSkillManifest, skillEnvTools, SKILL_ENV_GUIDANCE, type SkillEnvHost } from '../src/app/tools/skill-env.ts'
 import { workerGitConfig } from '../src/infra/environment.ts'
 
 const TOKEN = 'tok-SECRET-9f3a/with"quote'
@@ -107,6 +107,37 @@ describe('skill_env', () => {
     if (posix) {
       expect(await execTool('run_skill_command', { command: 'echo ok' })).toMatchObject({ exit_code: 0, stdout: 'ok\n', skills: [] })
     }
+  })
+
+  it('saves manifest creating parent directories, keeps untouched secrets, and rejects duplicate keys', () => {
+    const nested = join(dir, 'credentials', 'nested', 'skill-env.json')
+    const initial = saveSkillManifest(nested, {
+      skills: {
+        deploy: [
+          { key: 'DEPLOY_TOKEN', label: 'Token', type: 'secret', value: 'sec-1' },
+          { key: 'REGION', label: 'Region', type: 'text', value: 'us-east-1' },
+        ],
+      },
+    })
+    expect(initial.skills.deploy).toEqual([
+      { key: 'DEPLOY_TOKEN', label: 'Token', type: 'secret', configured: true },
+      { key: 'REGION', label: 'Region', type: 'text', value: 'us-east-1' },
+    ])
+    saveSkillManifest(nested, {
+      skills: {
+        deploy: [
+          { key: 'DEPLOY_TOKEN', label: 'Token updated', type: 'secret', keepSecret: true },
+          { key: 'REGION', label: 'Region', type: 'text', value: 'eu-west-1' },
+        ],
+      },
+    })
+    expect(readSkillManifest(nested).deploy).toEqual([
+      { key: 'DEPLOY_TOKEN', label: 'Token updated', type: 'secret', value: 'sec-1' },
+      { key: 'REGION', label: 'Region', type: 'text', value: 'eu-west-1' },
+    ])
+    expect(() => saveSkillManifest(nested, {
+      skills: { deploy: [{ key: 'A', label: '', type: 'text', value: '1' }, { key: 'A', label: '', type: 'text', value: '2' }] },
+    })).toThrow('Duplicate variable key A in skill deploy')
   })
 })
 

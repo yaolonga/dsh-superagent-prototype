@@ -3,8 +3,8 @@
  * `skill_env` shows what is configured, never a secret's value; `run_skill_command` runs a shell command with those variables
  * set for that one call and removes every injected secret from what it returns.
  */
-import { readFileSync, statSync } from 'node:fs'
-import { delimiter, resolve } from 'node:path'
+import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { delimiter, dirname, resolve } from 'node:path'
 import type { SubprocessOutputReader, SubprocessRuntime } from '@deepseek-ai/dsh-subprocess'
 import { z } from 'zod'
 import { agentVariables, withoutDirectory, workerBin } from '../../infra/environment.ts'
@@ -79,6 +79,44 @@ export function readSkillEnvView(file: string): { file: string; skills: Record<s
   } catch (error) {
     return { file, skills: {}, error: error instanceof Error ? error.message : String(error) }
   }
+}
+
+const SaveVariableSchema = VariableSchema.extend({ keepSecret: z.boolean().optional() })
+const SaveManifestSchema = z.object({ skills: z.record(z.string().trim().min(1), z.array(SaveVariableSchema)) }).strict()
+export type SkillEnvSaveItem = z.infer<typeof SaveVariableSchema>
+
+/** Validates and writes the skill environment manifest, preserving existing secrets when `keepSecret` is true. */
+export function saveSkillManifest(file: string, raw: unknown): { file: string; skills: Record<string, SkillEnvDisplayItem[]>; error?: string } {
+  const parsed = SaveManifestSchema.safeParse(raw)
+  if (!parsed.success) {
+    throw new Error(`Invalid skill environment manifest at ${[...new Set(parsed.error.issues.map(issue => issue.path.join('.')))].join(', ')}`)
+  }
+  let existing: SkillManifest = {}
+  try { existing = readSkillManifest(file) } catch { /* Overwriting an invalid or unreadable manifest starts fresh for non-kept values. */ }
+  const normalized: SkillManifest = {}
+  for (const [skillName, items] of Object.entries(parsed.data.skills)) {
+    const skill = skillName.trim()
+    const seen = new Set<string>()
+    const prevByKey = new Map((existing[skill] ?? []).map(item => [item.key, item]))
+    normalized[skill] = items.map(item => {
+      if (seen.has(item.key)) throw new Error(`Duplicate variable key ${item.key} in skill ${skill}`)
+      seen.add(item.key)
+      let value = item.value
+      if (item.type === 'secret' && item.keepSecret) {
+        value = prevByKey.get(item.key)?.value ?? ''
+      } else if (item.type === 'number') {
+        value = present(item) ? Number(item.value) : null
+      } else if (item.type === 'boolean') {
+        value = present(item) ? (item.value === true || item.value === 'true') : null
+      } else {
+        value = present(item) ? String(item.value) : ''
+      }
+      return { key: item.key, label: item.label.trim(), type: item.type, value }
+    })
+  }
+  mkdirSync(dirname(file), { recursive: true })
+  writeFileSync(file, `${JSON.stringify({ skills: normalized }, null, 2)}\n`, { mode: 0o600 })
+  return readSkillEnvView(file)
 }
 
 /** What skill_env shows of a variable: its value, except that of a secret, which only shows whether it is set. */

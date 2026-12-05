@@ -378,6 +378,18 @@ const ROUTES: { [K in keyof Api]: Route<K> } = {
       reasoning: { efforts: [{ id: 'high', name: 'High' }] } }] }] }) },
   'GET prompts': { query: ['revision', 'offset'], answer: () => server.prompts },
   'GET skill-env': { answer: () => server.skillEnv ?? { file: `${MACHINE.stateDir}/credentials/skill-env.json`, skills: {}, execution: [] } },
+  'PUT skill-env': { body: true, answer: ({ body }) => {
+    const incoming = body.skills as Record<string, Array<{ key: string; label?: string; type: 'text' | 'secret' | 'number' | 'boolean'; value?: unknown; keepSecret?: boolean }>>
+    const prev = server.skillEnv?.skills ?? {}
+    const nextSkills = Object.fromEntries(Object.entries(incoming).map(([skill, items]) => [
+      skill,
+      items.map(item => item.type === 'secret'
+        ? { key: item.key, label: item.label ?? '', type: 'secret' as const, configured: Boolean(item.value) || Boolean(item.keepSecret && prev[skill]?.find(v => v.key === item.key)?.configured) }
+        : { key: item.key, label: item.label ?? '', type: item.type, value: item.value as string | number | boolean | null }),
+    ]))
+    server.skillEnv = { file: server.skillEnv?.file ?? `${MACHINE.stateDir}/credentials/skill-env.json`, skills: nextSkills, execution: server.skillEnv?.execution ?? [] }
+    return server.skillEnv
+  } },
   'PUT prompts': { body: true, answer: ({ body }) => {
     const { revision } = server.prompts
     if (body.baseRevision !== revision) return refuse(409,

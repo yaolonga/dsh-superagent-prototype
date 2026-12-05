@@ -314,6 +314,10 @@ div.dt-preview-head { color: var(--dsw-alias-label-secondary); }
 .dt-table { width: 100%; border-collapse: collapse; font-size: 12px; line-height: 18px; }
 .dt-table th { text-align: left; font-weight: 400; color: var(--dsw-alias-label-caption); padding: 2px 8px 2px 0; }
 .dt-table td { padding: 4px 8px 4px 0; border-top: 0.5px solid var(--dsw-alias-border-l3); vertical-align: top; color: var(--dsw-alias-label-secondary); overflow-wrap: anywhere; }
+.dt-env-table td { vertical-align: middle; padding: 6px 8px 6px 0; }
+.dt-env-table .dt-input, .dt-env-table .dt-select { width: 100%; }
+.dt-env-secret { display: flex; align-items: center; gap: 8px; }
+.dt-env-secret .dt-input { flex: 1; min-width: 140px; }
 @container (max-width: 640px) {
   .dt-settings { grid-template-columns: 1fr; gap: 12px; }
   .dt-settings-nav { position: static; flex-direction: row; flex-wrap: wrap; }

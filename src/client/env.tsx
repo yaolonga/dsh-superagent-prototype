@@ -132,6 +132,7 @@ export function EnvPage() {
     }
   }
 
+  const isEn = t('tab.settings') === 'Settings'
   const skillEntries = Object.entries(draft)
   return <div className="dt-stack">
     <Hint>{t('envIntro')}</Hint>
@@ -144,65 +145,101 @@ export function EnvPage() {
       <KeyValues rows={[[t('envManifestFile'), <span className="dt-mono">{data.file}</span>]]} />
       {data.error && <p className="dt-error" role="alert">{data.error}</p>}
       {!skillEntries.length && <Hint>{t('envSkillsEmpty')}</Hint>}
-      {skillEntries.map(([skill, items]) => <Section key={skill} title={skill} count={items.length} action={<div className="dt-row-buttons">
-        <Button onClick={() => addVar(skill)} disabled={busy}>{t('envAddVar')}</Button>
-        <Button onClick={() => removeSkill(skill)} disabled={busy}>{t('envRemoveSkill')}</Button>
-      </div>}>
-        <div className="dt-stack">
-          {items.map((item, index) => <div key={index} className="dt-row-buttons">
-            <Input value={item.key} onChange={event => updateVar(skill, index, { key: event.target.value })} placeholder={t('envKeyPlaceholder')} disabled={busy} />
-            <Input value={item.label} onChange={event => updateVar(skill, index, { label: event.target.value })} placeholder={t('envLabelPlaceholder')} disabled={busy} />
-            <select value={item.type} onChange={event => updateVar(skill, index, { type: event.target.value as VarType, value: '', configured: false, clearSecret: false })} disabled={busy}>
-              <option value="text">text</option>
-              <option value="secret">secret</option>
-              <option value="number">number</option>
-              <option value="boolean">boolean</option>
-            </select>
-            {item.type === 'boolean' ? (
-              <select value={item.value} onChange={event => updateVar(skill, index, { value: event.target.value })} disabled={busy}>
-                <option value="">{t('unsetValue')}</option>
-                <option value="true">true</option>
-                <option value="false">false</option>
-              </select>
-            ) : item.type === 'secret' ? (
-              <>
-                <Tag tone={item.configured && !item.clearSecret ? 'success' : 'warning'}>
-                  {item.configured && !item.clearSecret ? t('envConfigured') : t('envUnconfigured')}
-                </Tag>
-                <Input type="password" value={item.value}
-                  onChange={event => updateVar(skill, index, { value: event.target.value, clearSecret: false })}
-                  placeholder={item.configured && !item.clearSecret ? t('envSecretKeepPlaceholder') : t('envSecretNewPlaceholder')}
-                  disabled={busy} />
-                {item.configured && !item.clearSecret && !item.value && (
-                  <Button onClick={() => updateVar(skill, index, { clearSecret: true, value: '' })} disabled={busy}>{t('envClearSecret')}</Button>
-                )}
-              </>
-            ) : (
-              <Input type={item.type === 'number' ? 'number' : 'text'} value={item.value}
-                onChange={event => updateVar(skill, index, { value: event.target.value })}
-                placeholder={t('envValuePlaceholder')} disabled={busy} />
-            )}
-            <Button onClick={() => removeVar(skill, index)} disabled={busy}>{t('envRemoveVar')}</Button>
-          </div>)}
-        </div>
-      </Section>)}
+      <div className="dt-stack">
+        {skillEntries.map(([skill, items]) => <div key={skill} className="dt-card">
+          <div className="dt-card-head">
+            <div className="dt-row-main">
+              <strong className="dt-card-title">{skill}</strong>
+              <span className="dt-hint"> {items.length}</span>
+            </div>
+            <div className="dt-row-buttons">
+              <Button size="sm" onClick={() => addVar(skill)} disabled={busy}>{t('envAddVar')}</Button>
+              <Button size="sm" onClick={() => removeSkill(skill)} disabled={busy}>{t('envRemoveSkill')}</Button>
+            </div>
+          </div>
+          {items.length > 0 && <table className="dt-table dt-env-table">
+            <thead>
+              <tr>
+                <th style={{ width: '24%' }}>{t('environmentKey')}</th>
+                <th style={{ width: '22%' }}>{t('environmentDescription')}</th>
+                <th style={{ width: '12%' }}>类型</th>
+                <th>值</th>
+                <th style={{ width: '64px' }} />
+              </tr>
+            </thead>
+            <tbody>
+              {items.map((item, index) => <tr key={index}>
+                <td><Input className="dt-mono" value={item.key} onChange={event => updateVar(skill, index, { key: event.target.value })} placeholder={t('envKeyPlaceholder')} disabled={busy} /></td>
+                <td><Input value={item.label} onChange={event => updateVar(skill, index, { label: event.target.value })} placeholder={t('envLabelPlaceholder')} disabled={busy} /></td>
+                <td>
+                  <select className="dt-select" value={item.type} onChange={event => updateVar(skill, index, { type: event.target.value as VarType, value: '', configured: false, clearSecret: false })} disabled={busy}>
+                    <option value="text">text</option>
+                    <option value="secret">secret</option>
+                    <option value="number">number</option>
+                    <option value="boolean">boolean</option>
+                  </select>
+                </td>
+                <td>
+                  {item.type === 'boolean' ? (
+                    <select className="dt-select" value={item.value} onChange={event => updateVar(skill, index, { value: event.target.value })} disabled={busy}>
+                      <option value="">{t('unsetValue')}</option>
+                      <option value="true">true</option>
+                      <option value="false">false</option>
+                    </select>
+                  ) : item.type === 'secret' ? (
+                    <div className="dt-env-secret">
+                      <Tag tone={item.configured && !item.clearSecret ? 'success' : 'warning'}>
+                        {item.configured && !item.clearSecret ? t('envConfigured') : t('envUnconfigured')}
+                      </Tag>
+                      <Input type="password" value={item.value}
+                        onChange={event => updateVar(skill, index, { value: event.target.value, clearSecret: false })}
+                        placeholder={item.configured && !item.clearSecret ? t('envSecretKeepPlaceholder') : t('envSecretNewPlaceholder')}
+                        disabled={busy} />
+                      {item.configured && !item.clearSecret && !item.value && (
+                        <Button size="sm" onClick={() => updateVar(skill, index, { clearSecret: true, value: '' })} disabled={busy}>{t('envClearSecret')}</Button>
+                      )}
+                    </div>
+                  ) : (
+                    <Input type={item.type === 'number' ? 'number' : 'text'} value={item.value}
+                      onChange={event => updateVar(skill, index, { value: event.target.value })}
+                      placeholder={t('envValuePlaceholder')} disabled={busy} />
+                  )}
+                </td>
+                <td><Button size="sm" onClick={() => removeVar(skill, index)} disabled={busy}>{t('envRemoveVar')}</Button></td>
+              </tr>)}
+            </tbody>
+          </table>}
+        </div>)}
+      </div>
       {saveError && <p className="dt-error" role="alert">{saveError}</p>}
-      {dirty && <div className="dt-row-buttons">
-        <Button onClick={discard} disabled={busy}>{t('discard')}</Button>
-        <Button variant="primary" onClick={() => { void save() }} disabled={busy}>{t('save')}</Button>
+      {dirty && <div className="dt-savebar">
+        <div className="dt-row-buttons">
+          <Button onClick={discard} disabled={busy}>{t('discard')}</Button>
+          <Button variant="primary" onClick={() => { void save() }} disabled={busy}>{t('save')}</Button>
+        </div>
       </div>}
     </Section>
     <Section title={t('envExecution')} count={data.execution.length} hint={t('envExecutionHint')}>
       {!data.execution.length
         ? <Hint>{t('envExecutionEmpty')}</Hint>
-        : <KeyValues rows={data.execution.map(item => [
-          item.key,
-          <span>
-            <span className="dt-mono">{item.value || t('unsetValue')}</span>
-            {' '}
-            <span className="dt-hint">{t('tab.settings') === 'Settings' ? item.description.en : item.description.zh}</span>
-          </span>,
-        ])} />}
+        : <table className="dt-table">
+          <thead>
+            <tr>
+              <th>{t('environmentKey')}</th>
+              <th>值</th>
+              <th>{t('environmentDescription')}</th>
+              <th>{t('environmentOwner')}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {data.execution.map(item => <tr key={item.key}>
+              <td className="dt-mono">{item.key}</td>
+              <td>{item.value ? <span className="dt-mono">{item.value}</span> : <span className="dt-hint">{t('unsetValue')}</span>}</td>
+              <td>{isEn ? item.description.en : item.description.zh}</td>
+              <td>{item.owner}</td>
+            </tr>)}
+          </tbody>
+        </table>}
     </Section>
   </div>
 }

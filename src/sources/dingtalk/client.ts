@@ -39,6 +39,8 @@ export interface DingTalkBotMessage {
   conversationTitle?: string
   senderId?: string
   senderStaffId?: string
+  senderCorpId?: string
+  robotCode?: string
   senderNick?: string
   isInAtList?: boolean
   msgtype?: string
@@ -112,6 +114,7 @@ export async function openDingTalkStream(
   clientId: string,
   clientSecret: string,
   fetchImpl: FetchLike = fetch,
+  cards = false,
 ): Promise<{ endpoint: string; ticket: string }> {
   const res = await fetchImpl('https://api.dingtalk.com/v1.0/gateway/connections/open', {
     method: 'POST',
@@ -119,7 +122,10 @@ export async function openDingTalkStream(
     body: JSON.stringify({
       clientId,
       clientSecret,
-      subscriptions: [{ type: 'CALLBACK', topic: '/v1.0/im/bot/messages/get' }],
+      subscriptions: [
+        { type: 'CALLBACK', topic: '/v1.0/im/bot/messages/get' },
+        ...cards ? [{ type: 'CALLBACK', topic: '/v1.0/card/instances/callback' }] : [],
+      ],
     }),
   })
   if (!res.ok) throw new Error(`DingTalk stream open HTTP ${res.status}: ${await res.text()}`)

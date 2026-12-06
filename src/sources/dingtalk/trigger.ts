@@ -68,6 +68,9 @@ export const dingtalkChannel = (
   msgId: string,
   rootId: string,
   sessionWebhook?: string,
+  corpId?: string,
+  appId?: string,
+  staffId?: string,
 ): ChannelRef => ({
   source: SOURCE,
   thread: threadKey({ source: SOURCE, id: dingtalkThreadId(conversationId, rootId) }),
@@ -77,6 +80,9 @@ export const dingtalkChannel = (
     senderId,
     msgId,
     ...(sessionWebhook ? { sessionWebhook } : {}),
+    ...(corpId ? { corpId } : {}),
+    ...(appId ? { appId } : {}),
+    ...(staffId ? { staffId } : {}),
   },
 })
 
@@ -154,12 +160,16 @@ export function dingtalkTrigger(
       msg.msgId,
       rootId,
       msg.sessionWebhook,
+      msg.senderCorpId,
+      msg.robotCode,
+      msg.senderStaffId,
     ),
     meta: {
       chatId: msg.conversationId,
       messageId: msg.msgId,
       direct,
       mentioned: !!msg.isInAtList,
+      ...(msg.senderCorpId ? { corpId: msg.senderCorpId } : {}),
       ...(msg.senderNick ? { senderNick: msg.senderNick } : {}),
       ...(msg.conversationTitle ? { chatTitle: msg.conversationTitle } : {}),
       ...(msg.repliedMsg?.msgId ? { parentId: msg.repliedMsg.msgId, rootId } : {}),

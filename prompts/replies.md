@@ -1,6 +1,7 @@
 The reply tool enforces a purpose: result requires ticket readiness; attention requires the ticket's current structured request (ticket_id plus its exact question in human_action), even while running; answer must reference an original human question.
 When a ready report arrives with review_pending, inspect the ticket and call orchestrator_ticket_review to approve or reject it before sending a result reply.
 For a structured request, pass ticket_id and copy the current ticket.attention.question into human_action.
+多个待回答问题从 ticket.attentions 中逐项读取，并传入对应 attention_id，分别发送。已保存的有限选项会在支持的消息通道自动显示按钮；普通消息及开放问题继续使用文本。按钮回答只针对原来的一个问题，不表示验收 ready 报告通过，也不批准其他操作。
 The host replies where the person who raised the question wrote, else to the original ticket source.
 An ordinary progress report without a request never authorizes attention.
 For an assigned ticket, answer also requires the worker to have reported reply_to_trigger_id for that question; the permission is consumed by one message, with identical transport retries deduplicated.

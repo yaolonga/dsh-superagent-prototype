@@ -31,6 +31,7 @@ export { clearDingTalkHistory, dingtalkRead, dingtalkReferences, recordDingTalkT
 export const DingTalkConfigSchema = z.object({
   clientId: z.string().trim().default(''),
   clientSecret: z.string().trim().default(''),
+  cardTemplateId: z.string().trim().max(200).default(''),
   readPageSize: z.number().int().min(1).max(50).default(20),
   chats: z.array(z.object({
     chatId: z.string().trim().min(1),
@@ -64,6 +65,13 @@ export const dingtalkKind: SourceKind<DingTalkConfig> = {
       label: { zh: '应用 Client Secret', en: 'App Client Secret' },
       placeholder: { zh: '输入钉钉企业内部应用机器人的 Client Secret', en: 'Enter Client Secret of the DingTalk enterprise bot app' },
       hint: { zh: '钉钉企业内部应用机器人的 Client Secret。', en: 'Client Secret of the DingTalk enterprise bot app.' },
+    },
+    {
+      key: 'cardTemplateId',
+      type: 'text',
+      label: { zh: '互动确认卡片模板 ID', en: 'Interactive confirmation card template ID' },
+      hint: { zh: '填写已发布且回调为 STREAM 的确认卡片模板。有明确选项时自动使用卡片；留空沿用文字回复。',
+        en: 'Published confirmation template with STREAM callbacks. Finite choices use cards automatically; leave empty for text replies.' },
     },
     {
       key: 'chats',
@@ -119,6 +127,7 @@ export const dingtalkKind: SourceKind<DingTalkConfig> = {
       : { listened: false, reason: 'chat_not_allowed' }
   },
   channel: {
+    interactive: true,
     allowed: (address, config) =>
       dingtalkKind.scope!({ meta: { chatId: address.conversationId ?? '', direct: address.conversationType === '1' } }, config).listened,
     send: (_host, message) => sendDingTalk(message, activeCredentials()),

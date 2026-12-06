@@ -766,6 +766,7 @@ const TEXT = {
   'userError.reviewNoteRequired': ['打回就绪报告时必须填写非空的验收说明。', USER_ERRORS.reviewNoteRequired[1]],
   'userError.reviewPending': ['工单正在等待总管验收；请先调用 orchestrator_ticket_review 验收通过后再发送结果。', USER_ERRORS.reviewPending[1]],
   'userError.notAttention': ['待人工决定的消息需要在 human_action 中写明工单当前待人工决定的问题。日常未完成的工作只在内部保留。', USER_ERRORS.notAttention[1]],
+  'userError.invalidAttention': ['最多提出 10 个具有唯一稳定 key 的独立问题；选择题需要 1 至 5 个具有唯一 id 的简短选项。', USER_ERRORS.invalidAttention[1]],
   'userError.notQuestion': ['回答必须针对最初由人提出的问题，而不是执行器报告或自动触发。', USER_ERRORS.notQuestion[1]],
   'userError.noAnswer': ['执行器还没有回答这条人发的触发。请等待执行器的报告，或用 orchestrator_ticket_request_status 请求一份（它只对处于等待状态的执行器起作用）；普通进展不能当作回答。', USER_ERRORS.noAnswer[1]],
   'userError.noChannel': ['这个工单或触发没有可以回复的渠道。', USER_ERRORS.noChannel[1]],

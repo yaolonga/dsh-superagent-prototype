@@ -1,5 +1,6 @@
 /** Domain model of a proactive agent: the concepts and their invariants, independent of any source, policy, or executor. */
 import type { Reason } from './reasons.ts'
+import type { AttentionOption } from './interaction/model.ts'
 
 /** Actor identity in the source's own vocabulary; Policy decides which actors may originate work on that Source. */
 export interface ActorRef { source: string; id: string }
@@ -272,7 +273,10 @@ export type TicketEndBy = 'executor' | 'human'
 /** How a ticket ended: with its result, with its pull request merged or closed unmerged, with nothing to do, or stopped by a person. */
 export type TicketOutcome = 'completed' | 'merged' | 'closed' | 'dropped' | 'stopped'
 /** A question for a person; `triggerId` is the human message that raised it, whose conversation it goes back to. */
-export interface Attention { id: string; question: string; triggerId?: string; at?: string }
+export interface Attention {
+  id: string; question: string; triggerId?: string; at?: string
+  key?: string; options?: AttentionOption[]; assignmentId?: string; policyVersion?: string
+}
 /** Orchestrator review gate record for a worker's `ready` report. */
 export interface TicketReview { state: 'pending' | 'approved' | 'rejected'; at: string; note?: string }
 /** Ticket aggregate: an authorized work item with its assignments, channels, thread bindings, and inputs. */
@@ -287,6 +291,10 @@ export interface Ticket {
   ended?: { at: string; by: TicketEndBy; outcome: TicketOutcome; reason?: string }
   /** Open question for a person; cleared by the executor or when the ticket ends. */
   attention?: Attention
+  /** Independently pending questions; `attention` projects the first for older readers. */
+  attentions?: Attention[]
+  /** Monotonic question revision prevents an old card becoming valid when identical wording is asked again. */
+  attentionRevision?: number
   /** Orchestrator review gate state for the latest `ready` report. */
   review?: TicketReview
   /** Optional structured acceptance criteria set when accepting the ticket. */

@@ -420,6 +420,64 @@ it('relays a worker\'s report with its ticket card and the start of its summary,
   expect(notices().at(-1)).toMatchObject({ ticket_ended: { ticket_id: ticket.id, state: 'completed' } })
 })
 
+it('自动携带有限选项并逐项发送多个独立待确认问题，开放问题保持文本', async () => {
+  const { ticket, sessionId } = await h.acceptedTicket(feishu('card-options', '@bot 准备发布'))
+  await h.runTool(sessionId, 'orchestrator_report', { state: 'progress', summary: '发布前有两个独立问题。', human_actions: [
+    { key: 'release', question: '确认发布 acme/widgets v1.2.3，提交 abc123？', options: [{ id: 'yes', label: '确认发布' }, { id: 'no', label: '暂缓' }] },
+    { key: 'notes', question: '发布说明中还需要补充什么？' },
+  ] })
+  await h.runtime.idle()
+  const current = h.runtime.store.tickets.get(ticket.id)!
+  expect(current.attentions).toHaveLength(2)
+  expect(relaysOf('worker_attention').at(-1)).toMatchObject({ ticket: { attentions: [
+    { id: current.attentions![0]!.id, options: [{ id: 'yes', label: '确认发布' }, { id: 'no', label: '暂缓' }] },
+    { id: current.attentions![1]!.id, question: '发布说明中还需要补充什么？' },
+  ] } })
+  const replies = []
+  for (const attention of current.attentions!) {
+    const reply = h.runtime.engine.reply({ purpose: 'attention', ticketId: ticket.id, attentionId: attention.id,
+      question: attention.question, text: attention.question })
+    replies.push(h.runtime.store.receipts.get(reply.id)!)
+  }
+  expect(replies[0]?.interaction).toMatchObject({ attentionId: current.attentions![0]!.id,
+    options: [{ id: 'yes', label: '确认发布' }, { id: 'no', label: '暂缓' }] })
+  expect(replies[1]).not.toHaveProperty('interaction')
+  expect(current.attentions![0]!.id).not.toBe(current.attentions![1]!.id)
+})
+
+it('读取PR期间重试了工单后，旧attempt的迟到报告不能改写新待确认问题', async () => {
+  const { ticket, sessionId } = await h.acceptedTicket(feishu('late-choice', '@bot 准备发布'))
+  const original = h.runtime.store.tickets.get(ticket.id)!.assignments.at(-1)!.id
+  h.runtime.engine.report(ticket.id, { state: 'blocked', summary: '等待用户' })
+  const entered = Promise.withResolvers<void>(), result = Promise.withResolvers<Record<string, unknown>>()
+  vi.mocked(Commands.prototype.gh).mockImplementationOnce(async () => {
+    entered.resolve()
+    return await result.promise as never
+  })
+  const reporting = h.runTool(sessionId, 'orchestrator_report', { state: 'progress', summary: '迟到的旧问题', pr_number: 77,
+    human_actions: [{ key: 'release', question: '旧版本可以发布吗？', options: [{ id: 'yes', label: '确认' }] }] })
+  const rejected = expect(reporting).rejects.toThrow(new UserError('assignmentEnded'))
+  await entered.promise
+  h.runtime.engine.retryTicket(ticket.id)
+  const fresh = h.runtime.engine.report(ticket.id, { state: 'progress', summary: '新attempt待确认',
+    questions: [{ key: 'release', question: '确认新版本及提交 def456？', options: [{ id: 'yes', label: '确认新版本' }] }] })
+  expect(fresh.assignments.at(-1)!.id).not.toBe(original)
+  result.resolve({ state: 'closed', html_url: 'https://github.com/acme/widgets/pull/77', user: { login: 'agent-bot' },
+    head: { sha: 'old123', ref: 'agent/fix-regression', repo: { full_name: 'acme/widgets' } } })
+  await rejected
+  expect(h.runtime.store.tickets.get(ticket.id)!.attentions).toEqual(fresh.attentions)
+  expect(h.runtime.store.tickets.get(ticket.id)!.follows).toEqual(fresh.follows)
+})
+
+it('重试后复用同一Worker会话的报告工具仍能提出当前attempt的问题', async () => {
+  const { ticket, sessionId } = await h.acceptedTicket(feishu('reuse-worker', '@bot 准备发布'))
+  await h.runTool(sessionId, 'orchestrator_report', { state: 'blocked', summary: '等待重试' })
+  const retried = h.runtime.engine.retryTicket(ticket.id)
+  const response = await h.runTool(sessionId, 'orchestrator_report', { state: 'progress', summary: '新attempt需要确认',
+    human_action: '确认当前提交 def456 的发布？', human_action_options: [{ id: 'confirm', label: '确认' }, { id: 'cancel', label: '取消' }] })
+  expect(response).toMatchObject({ reported: true, attention: { question: '确认当前提交 def456 的发布？', assignmentId: retried.assignments.at(-1)!.id } })
+})
+
 it('tells the main Session of the settings, prompts, requeues and unsubscriptions others made, never of its own', async () => {
   const save = (args: Record<string, unknown>) => h.runTool(h.runtime.masterId, 'orchestrator_settings_save', args)
   const evaluation = h.runtime.store.settings().eval

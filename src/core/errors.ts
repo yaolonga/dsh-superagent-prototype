@@ -34,6 +34,7 @@ export const USER_ERRORS = {
   reviewNoteRequired: ['refused', 'Rejecting a ready report requires a non-empty review note'],
   reviewPending: ['refused', 'Ticket is waiting for orchestrator review; call orchestrator_ticket_review before sending the result'],
   notAttention: ['refused', 'Attention requires the ticket\'s current attention question in human_action. Routine unfinished work stays internal.'],
+  invalidAttention: ['refused', 'Use at most ten independent questions with unique stable keys and one to five uniquely identified answer options per choice.'],
   notQuestion: ['refused', 'An answer must target the original human question, not a worker report or automated trigger'],
   noAnswer: ['refused', 'No worker answer is ready for this human trigger. Wait for the worker\'s report, or request one with orchestrator_ticket_request_status, which acts only on a worker that reported waiting; ordinary progress cannot be relabelled as an answer.'],
   noChannel: ['refused', 'No reply channel for this ticket or trigger'],

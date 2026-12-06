@@ -47,6 +47,8 @@ export interface ChannelLink { url: string; label: Localized; triggerId?: string
 export type ChannelLinks = Partial<Pick<Deployment, 'repository' | 'feishu'>>
 /** Outbound messaging adapter for a source kind's threads. */
 export interface SourceChannel<C> {
+  /** Adapters with this capability render structured choices; other channels receive a readable text fallback. */
+  interactive?: true
   /** Whether a reply may still go to `address`; without it, every address may receive replies. */
   allowed?(address: Record<string, string>, config: C): boolean
   /**

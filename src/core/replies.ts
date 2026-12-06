@@ -5,6 +5,8 @@ import { latestAssignment, liveTicket, ticketOutcome } from './model.ts'
 import type { ChannelRef, Ticket, Trigger } from './model.ts'
 import type { ReplyStatus } from './ports.ts'
 import { EnginePart } from './part.ts'
+import { pendingAttentions } from './interaction/pending.ts'
+import type { OutboundInteraction } from './interaction/model.ts'
 
 /**
  * A message for a Channel, by purpose: an Executor's acknowledgement of a person's request it works on, the answer to a
@@ -13,7 +15,7 @@ import { EnginePart } from './part.ts'
  */
 export type ReplyRequest =
   | { purpose: 'acknowledgement'; ticketId: string; triggerId: string; text: string }
-  | { purpose: 'answer' | 'result' | 'attention'; ticketId?: string; triggerId?: string; question?: string; text: string }
+  | { purpose: 'answer' | 'result' | 'attention'; ticketId?: string; triggerId?: string; question?: string; attentionId?: string; text: string }
 /** A queued message: its id, whether it went out, and whether an earlier request had queued it already. */
 export interface Reply { id: string; status: ReplyStatus; reused: boolean }
 
@@ -73,9 +75,13 @@ export class Replies extends EnginePart {
       const ready = outcome === 'merged' || outcome === 'completed' || outcome === 'dropped' || reported
       if (!ticket || !ready) throw new UserError('notReady')
     }
-    const attention = request.purpose === 'attention' ? ticket?.attention : undefined
+    const pending = ticket ? pendingAttentions(ticket) : []
+    const attention = request.purpose === 'attention'
+      ? request.attentionId ? pending.find(item => item.id === request.attentionId)
+        : pending.find(item => item.question === request.question) : undefined
     // Attention replies must match the ticket's currently open question text.
-    if (request.purpose === 'attention' && (!attention || attention.question !== request.question)) throw new UserError('notAttention')
+    if (request.purpose === 'attention' && (!attention || attention.question !== request.question
+      || (!request.attentionId && pending.filter(item => item.question === request.question).length > 1))) throw new UserError('notAttention')
     if (request.purpose === 'answer' && !trigger?.human) throw new UserError('notQuestion')
     const id = attention ? key('attention-reply', attention.id) : key('reply', trigger?.id ?? ticket?.id ?? '', request.text)
     const existing = this.options.outbox.status(id)
@@ -84,7 +90,11 @@ export class Replies extends EnginePart {
     const asker = attention?.triggerId ? this.repo.triggers.get(attention.triggerId) : undefined
     const channel = request.purpose === 'answer' ? trigger!.channel : asker?.channel ?? (ticket ? this.sourceChannel(ticket) : undefined)
     if (!channel) throw new UserError('noChannel')
-    this.options.outbox.send({ id, channel, text: request.text, kind: 'reply', ...ticket ? { ticketId: ticket.id } : {} })
+    const interaction: OutboundInteraction | undefined = ticket && attention?.options?.length && attention.assignmentId && attention.policyVersion
+      ? { ticketId: ticket.id, attentionId: attention.id, assignmentId: attention.assignmentId, policyVersion: attention.policyVersion,
+        question: attention.question, options: attention.options.map(option => ({ ...option })) } : undefined
+    this.options.outbox.send({ id, channel, text: request.text, kind: 'reply', ...ticket ? { ticketId: ticket.id } : {},
+      ...(interaction ? { interaction } : {}) })
     if (request.purpose === 'answer' && ticket && trigger && ticket.answers?.includes(trigger.id)) {
       ticket.answers = ticket.answers.filter(item => item !== trigger.id)
       this.repo.tickets.save(ticket)

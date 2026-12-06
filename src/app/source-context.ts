@@ -1,5 +1,5 @@
 /** Scoped runtime context exposed to each Source kind, isolating Sources from direct Store or Engine access. */
-import type { EngineForSources, ReceiveResult, Trigger } from '../core/index.ts'
+import type { AnswerAttentionRequest, AnswerAttentionResult, EngineForSources, ReceiveResult, Trigger } from '../core/index.ts'
 import type { Deployment } from '../deployment.ts'
 import type { Commands } from '../infra/commands.ts'
 import type { SetupProblem } from '../setup.ts'
@@ -24,6 +24,8 @@ export interface SourceContextDeps {
   readonly feishuProblem?: SetupProblem | undefined
   /** Hands a Trigger to the Engine and schedules the pass that assesses it. */
   receive(trigger: Trigger): ReceiveResult | Promise<ReceiveResult>
+  /** Optional for older hosts; the application validates current deployment, account and authority before consuming a choice. */
+  answerAttentionFromSource?(source: string, request: AnswerAttentionRequest): AnswerAttentionResult
 }
 
 /**
@@ -44,6 +46,7 @@ export function sourceContextOf(deps: SourceContextDeps, kind: { kind: string; h
       return instance?.enabled ? instance.config : undefined
     },
     receive: trigger => deps.receive(trigger),
+    ...(deps.answerAttentionFromSource ? { answerAttention: (request: AnswerAttentionRequest) => deps.answerAttentionFromSource!(kind.kind, request) } : {}),
     atomic: work => store.atomic(work),
     state: {
       get: name => store.get(name),

@@ -4,24 +4,16 @@ import { sendDingTalkMessage } from './client.ts'
 import { boundDingTalkState, type DingTalkStateReader } from './read.ts'
 import { dingtalkTriggerId, recordDingTalkReplyThread } from './trigger.ts'
 import type { ChannelLink } from '../kind.ts'
-import { boundCardContext, cardFallbackText, sendDingTalkCard } from './cards/runtime.ts'
-import type { CardConfig } from './cards/model.ts'
 
 export async function sendDingTalk(
   message: OutboundMessage,
   config: { clientId: string; clientSecret: string },
   state: DingTalkStateReader | undefined = boundDingTalkState(),
 ): Promise<'sent' | 'gone'> {
-  const context = boundCardContext()
-  const current = context?.config<CardConfig & Record<string, unknown>>('dingtalk')
-  if (context && !current) return 'gone'
-  if (context && current) {
-    if (await sendDingTalkCard(context, message, current) === 'sent') return 'sent'
-  }
-  const text = cardFallbackText(message)
+  if (message.interaction && message.channel.address.appId && message.channel.address.appId !== config.clientId) return 'gone'
   return sendDingTalkMessage(
-    { ...message, text },
-    current ?? config,
+    message,
+    config,
     fetch,
     state && message.channel.thread
       ? sentId => recordDingTalkReplyThread(state, sentId, message.channel.thread)

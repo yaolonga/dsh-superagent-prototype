@@ -269,12 +269,17 @@ export const dingtalkThreadContext: ThreadContext<{ clientId: string; clientSecr
   },
 }
 
-let activeCreds: { clientId: string; clientSecret: string } = { clientId: '', clientSecret: '' }
+type DingTalkCredentials = { clientId: string; clientSecret: string }
+const noCredentials: DingTalkCredentials = { clientId: '', clientSecret: '' }
+let credentials = (): DingTalkCredentials => noCredentials
 
-export function bindDingTalkCredentials(creds: { clientId: string; clientSecret: string }): void {
-  activeCreds = creds
+/** 使用实时来源配置读取凭据，避免配置切换后仍向旧机器人发送。 */
+export function bindDingTalkCredentials(value: DingTalkCredentials | (() => DingTalkCredentials | undefined)): () => void {
+  const read = typeof value === 'function' ? () => value() ?? noCredentials : () => value
+  credentials = read
+  return () => { if (credentials === read) credentials = () => noCredentials }
 }
 
-export function activeCredentials(): { clientId: string; clientSecret: string } {
-  return activeCreds
+export function activeCredentials(): DingTalkCredentials {
+  return credentials()
 }

@@ -1,6 +1,6 @@
 /** DingTalk background Stream loop: maintains WebSocket connection, caches chat labels and history, and dispatches triggers. */
 import { setTimeout as delay } from 'node:timers/promises'
-import { threadKey, type Trigger } from '../../core/index.ts'
+import { threadKey } from '../../core/index.ts'
 import { KV } from '../../kv.ts'
 import {
   openDingTalkStream,
@@ -12,9 +12,6 @@ import { bindDingTalkCredentials, bindDingTalkState, recordDingTalkTrigger } fro
 import { dingtalkTrigger, lookupDingTalkReplyThread, SOURCE } from './trigger.ts'
 import { dingtalkKind, type DingTalkConfig } from './index.ts'
 import { health, type SourceContext } from '../host.ts'
-import { processDingTalkCardCallback } from './cards/callback.ts'
-import { CARD_TOPIC } from './cards/model.ts'
-import { bindCardContext, refreshDingTalkCards, retireDingTalkCards } from './cards/runtime.ts'
 
 const MAX_CACHED_LABELS = 200
 
@@ -55,8 +52,7 @@ export async function processDingTalkMessage(
 }
 
 async function connectStream(ctx: SourceContext, config: DingTalkConfig, signal: AbortSignal): Promise<void> {
-  const { endpoint, ticket } = await openDingTalkStream(config.clientId, config.clientSecret, fetch,
-    Boolean(config.cardTemplateId && ctx.answerAttention))
+  const { endpoint, ticket } = await openDingTalkStream(config.clientId, config.clientSecret)
   const wsUrl = `${endpoint}?ticket=${encodeURIComponent(ticket)}`
   await new Promise<void>((resolve, reject) => {
     const ws = new WebSocket(wsUrl)
@@ -91,12 +87,6 @@ async function connectStream(ctx: SourceContext, config: DingTalkConfig, signal:
             ws.close()
             return
           }
-          if (frame.type === 'CALLBACK' && frame.headers.topic === CARD_TOPIC) {
-            // 身份来自建立此 Stream 连接的凭据；headers.appId 不一定是 AppKey，不能据此猜测账号。
-            const response = processDingTalkCardCallback(ctx, config, JSON.parse(frame.data), frame.headers.messageId)
-            ws.send(streamAck(frame.headers.messageId, response))
-            return
-          }
           if (frame.type === 'CALLBACK' && frame.headers.topic === '/v1.0/im/bot/messages/get') {
             const currentConfig = ctx.config<DingTalkConfig>(SOURCE)
             if (!currentConfig || currentConfig.clientId !== config.clientId || currentConfig.clientSecret !== config.clientSecret) return
@@ -122,18 +112,7 @@ async function connectStream(ctx: SourceContext, config: DingTalkConfig, signal:
 export async function runDingTalk(ctx: SourceContext, signal: AbortSignal): Promise<void> {
   await ctx.ready
   bindDingTalkState(ctx.state)
-  const unbindCards = bindCardContext(ctx)
-  let refreshing: Promise<void> | undefined
-  const cardTimer = setInterval(() => {
-    if (refreshing || signal.aborted) return
-    refreshing = Promise.resolve().then(async () => {
-      const config = ctx.config<DingTalkConfig>(SOURCE)
-      retireDingTalkCards(ctx, config)
-      if (config?.clientId && config.clientSecret) await refreshDingTalkCards(ctx, config)
-    }).catch(error => {
-      ctx.report(SOURCE, { state: 'error', detail: `DingTalk card refresh failed: ${String(error)}` })
-    }).finally(() => { refreshing = undefined })
-  }, 5000)
+  const unbindCredentials = bindDingTalkCredentials(() => ctx.config<DingTalkConfig>(SOURCE))
   let retry: number | undefined
 
   try {
@@ -150,13 +129,10 @@ export async function runDingTalk(ctx: SourceContext, signal: AbortSignal): Prom
         continue
       }
 
-      bindDingTalkCredentials({ clientId: config.clientId, clientSecret: config.clientSecret })
-
       const running = new AbortController()
       const check = setInterval(() => {
         const latest = ctx.config<DingTalkConfig>(SOURCE)
-        if (!latest || latest.clientId !== config.clientId || latest.clientSecret !== config.clientSecret
-          || latest.cardTemplateId !== config.cardTemplateId) {
+        if (!latest || latest.clientId !== config.clientId || latest.clientSecret !== config.clientSecret) {
           running.abort()
         }
       }, 5000)
@@ -178,8 +154,6 @@ export async function runDingTalk(ctx: SourceContext, signal: AbortSignal): Prom
       await delay(retry, undefined, { signal }).catch(() => {})
     }
   } finally {
-    clearInterval(cardTimer)
-    unbindCards()
-    await refreshing
+    unbindCredentials()
   }
 }

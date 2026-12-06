@@ -1,6 +1,6 @@
 /** Shared view projections for triggers, tickets, threads, decisions, and channel links. */
 import { z } from 'zod'
-import { canRetry, followupOwners, latestReport, liveTicket, settled, threadKey, ticketStage, type ActorRef, type ChannelRef, type Decision,
+import { canRetry, followupOwners, latestReport, liveTicket, pendingAttentions, settled, threadKey, ticketStage, type ActorRef, type ChannelRef, type Decision,
   type DecisionKind, type Thread, type ThreadFacts, type Ticket, type TicketStage, type Trigger } from '../../core/index.ts'
 import { allowedSender, listedBot } from '../../policy.ts'
 import type { ChannelLink, Localized } from '../../sources/kind.ts'
@@ -109,7 +109,8 @@ export type TriggerView = ReturnType<typeof triggerView>
 /** Single-line summary of why a ticket in the `person` stage is waiting on human action (omitted once answered and back with the Executor). */
 function ticketNote(ticket: Ticket, stage: TicketStage): { text: string; error: boolean } | undefined {
   if (stage.stage !== 'person') return undefined
-  if (stage.action === 'answer' && ticket.attention) return { text: preview(ticket.attention.question), error: false }
+  const attention = pendingAttentions(ticket)[0]
+  if (stage.action === 'answer' && attention) return { text: preview(attention.question), error: false }
   if (stage.action === 'delivery' && ticket.delivery) return { text: preview(ticket.delivery.error), error: true }
   const summary = latestReport(ticket)?.summary
   if ((stage.action !== 'blocked' && stage.action !== 'failed') || !summary) return undefined
@@ -118,13 +119,14 @@ function ticketNote(ticket: Ticket, stage: TicketStage): { text: string; error: 
 export function ticketSummary(ticket: Ticket) {
   const stage = ticketStage(ticket)
   const note = ticketNote(ticket, stage)
+  const attentions = pendingAttentions(ticket).map(attention => ({ ...attention, question: markdown(attention.question) }))
   const state = liveTicket(ticket) ? 'open' as const : 'ended' as const
   return { id: ticket.id, title: ticket.title, state, ...stage, ...note ? { note } : {},
     actions: { retry: canRetry(ticket), stop: liveTicket(ticket), ...liveTicket(ticket) && latestReport(ticket)?.state === 'ready' ? { review: true as const } : {} },
     strength: ticket.mandate.strength, ended: ticket.ended,
     ...ticket.review ? { review: ticket.review } : {},
     ...ticket.acceptanceCriteria?.length ? { acceptanceCriteria: ticket.acceptanceCriteria } : {},
-    attention: ticket.attention && { ...ticket.attention, question: markdown(ticket.attention.question) },
+    attention: attentions[0], attentions, attentionCount: attentions.length,
       assignments: ticket.assignments.length, inputs: ticket.inputs.length, undelivered: ticket.undelivered.length,
     // Every started Assignment of a Ticket runs in its one shared worker Session.
     deliveryError: attribute(ticket.delivery?.error), sessionId: ticket.assignments.some(item => item.startedAt)

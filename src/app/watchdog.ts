@@ -3,7 +3,7 @@
  * overdue attention requests, and persistent delivery failures, waking the main Session only when
  * the finding set signature changes.
  */
-import { key, latestAssignment, ticketStage, type Ticket } from '../core/index.ts'
+import { key, latestAssignment, pendingAttentions, ticketStage, type Ticket } from '../core/index.ts'
 import type { Store } from './store.ts'
 
 export type FindingKind = 'stalled_worker' | 'review_overdue' | 'attention_overdue' | 'delivery_failing'
@@ -11,6 +11,7 @@ export type FindingKind = 'stalled_worker' | 'review_overdue' | 'attention_overd
 export interface WatchdogFinding {
   key: string
   ticketId: string
+  attentionId?: string
   kind: FindingKind
   detail: string
 }
@@ -73,18 +74,21 @@ export function patrolFindings(
       }
     }
 
-    if (ticket.attention) {
-      const attentionAge = ageMs(ticket.attention.at ?? ticket.updatedAt, nowMs)
+    let attentionOverdue = false
+    for (const attention of pendingAttentions(ticket)) {
+      const attentionAge = ageMs(attention.at ?? ticket.updatedAt, nowMs)
       if (attentionAge >= thresholds.attentionOverdueMs) {
         findings.push({
-          key: `attention_overdue:${ticket.id}:${ticket.attention.id}`,
+          key: `attention_overdue:${ticket.id}:${attention.id}`,
           ticketId: ticket.id,
+          attentionId: attention.id,
           kind: 'attention_overdue',
           detail: `Attention question unanswered for ${Math.round(attentionAge / 60_000)}m`,
         })
-        continue
+        attentionOverdue = true
       }
     }
+    if (attentionOverdue) continue
 
     if (ticket.review?.state === 'pending' && ageMs(ticket.review.at, nowMs) >= thresholds.reviewOverdueMs) {
       findings.push({
@@ -160,7 +164,8 @@ export class Watchdog {
 
     const payload = {
       kind: 'watchdog_patrol',
-      findings: findings.map(({ ticketId, kind, detail }) => ({ ticket_id: ticketId, kind, detail, read: `ticket/${ticketId}` })),
+      findings: findings.map(({ ticketId, attentionId, kind, detail }) => ({ ticket_id: ticketId,
+        ...attentionId ? { attention_id: attentionId } : {}, kind, detail, read: `ticket/${ticketId}` })),
       note: 'Watchdog detected stalled or overdue tickets; inspect with orchestrator_read or nudge via orchestrator_ticket_review / orchestrator_ticket_retry.',
     }
     this.host.relay(key('watchdog', sig, String(nowMs)), JSON.stringify(payload))

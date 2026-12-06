@@ -87,7 +87,9 @@ it('links a question to its Channel, folds consecutive automated messages among 
     trigger: { id: `c${id}`, actor: { source: 'github', id: '' }, human: false,
       preview: `CI of PR #42 at abc1234: 10 checks, ${failed} failed, 0 running.`, thread: 'github:42' } })
   const t1 = server.ticketDetails.t1!
-  server.ticketDetails.t1 = { ...t1, stage: 'person', action: 'answer', attention: { id: 'q1', question: '需要确认按钮颜色' }, inputs: [ci('i3',
+  const { attention, attentions, attentionCount } = ticketSummary({ attention: { id: 'q1', question: '需要确认按钮颜色' },
+    reply: t1.channels[0] })
+  server.ticketDetails.t1 = { ...t1, stage: 'person', action: 'answer', attention, attentions, attentionCount, inputs: [ci('i3',
     '2026-09-22T00:06:00Z', 1), ci('i2', '2026-09-22T00:05:00Z', 0)] }
   await mount()
   await click(all('.dt-open').find(button => button.textContent === '修复回归')!)
@@ -106,6 +108,41 @@ it('links a question to its Channel, folds consecutive automated messages among 
   expect(tip.closest('.dt-field')!.textContent).not.toContain('到期后记为未完成')
   await act(async () => { tip.dispatchEvent(new MouseEvent('mouseout', { bubbles: true })) })
   expect(document.querySelector('[role="tooltip"]')).toBeNull()
+})
+
+it('shows every pending question with a total, text options and its own source link, escaping labels and raw HTML', async () => {
+  const t1 = server.ticketDetails.t1!
+  const attentions = [
+    { id: 'q1', question: '**确认颜色** <script>window.unwanted = true</script>',
+      options: [{ id: 'red', label: '<img src=x onerror="window.unwanted = true">' }, { id: 'blue', label: '蓝色' }],
+      reply: t1.channels[0] },
+    { id: 'q2', question: '确认仓库分支', options: [{ id: 'dev', label: '开发分支' }], reply: t1.channels[1] },
+    { id: 'q3', question: '来源已丢失的问题' },
+  ]
+  const pending = ticketSummary({ attentions, note: { text: '确认颜色', error: false } }, { stage: 'person', action: 'answer' })
+  server.person = [pending]
+  server.ticketDetails.t1 = { ...t1, stage: 'person', action: 'answer', attention: pending.attention,
+    attentions: pending.attentions, attentionCount: pending.attentionCount }
+  await mount()
+  expect(all('.dt-ticket-meta .dt-tag').map(tag => tag.textContent)).toContain('共 3 个问题')
+  await click(all('.dt-open').find(button => button.textContent === '修复回归')!)
+  const heading = all('.dt-section-title').find(title => title.textContent === `${zh.attentionTitle}3`)
+  expect(heading).toBeDefined()
+  expect(all('.dt-banner')).toHaveLength(3)
+  expect(all('.dt-banner strong').map(item => item.textContent)).toEqual(['确认颜色'])
+  expect(all('.dt-banner .dt-banner-label').map(item => item.textContent)).toEqual(['问题 1：', '问题 2：', '问题 3：'])
+  expect(all('.dt-banner [aria-label="可选回答"] li').map(item => item.textContent)).toEqual([
+    'red：<img src=x onerror="window.unwanted = true">', 'blue：蓝色', 'dev：开发分支',
+  ])
+  expect(all('.dt-banner a').map(link => [link.textContent, link.getAttribute('href')])).toEqual([
+    ['去飞书回答', t1.channels[0]!.url], ['去GitHub回答', t1.channels[1]!.url],
+  ])
+  expect(document.querySelector('.dt-banner img, .dt-banner script')).toBeNull()
+  expect((window as unknown as { unwanted?: boolean }).unwanted).toBeUndefined()
+  await remount(en)
+  expect(all('.dt-section-title').some(title => title.textContent === `${en.attentionTitle}3`)).toBe(true)
+  expect(all('.dt-banner .dt-banner-label').map(item => item.textContent)).toEqual(['Question 1: ', 'Question 2: ', 'Question 3: '])
+  expect(all('.dt-banner a').map(link => link.textContent)).toEqual(['Answer in Feishu', 'Answer in GitHub'])
 })
 
 it('offers a Ticket awaiting review its review place and Session in the page head', async () => {

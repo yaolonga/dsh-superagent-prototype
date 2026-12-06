@@ -43,9 +43,17 @@ export function ticketList(host: ViewHost, stage: 'open' | TicketStage['stage'],
 export type TicketListView = ReturnType<typeof ticketList>
 export function ticketRow(view: Snapshot, ticket: Ticket) {
   const line = ticketLine(view, ticket)
+  const attentions = line.attentions.map(attention => {
+    // An explicit origin must resolve on its own; another Channel would send the person to a different conversation.
+    const channel = attention.triggerId !== undefined ? view.store.triggers.get(attention.triggerId)?.channel
+      : view.store.triggers.get(ticket.origin.triggerId)?.channel ?? ticket.channels[0]
+    const reply = channel ? channelLink(view, channel) : undefined
+    return { ...attention, ...reply ? { reply } : {} }
+  })
   const channel = ticket.channels[0]
-  const reply = line.stage === 'person' && channel ? channelLink(view, channel) : undefined
-  return { ...line, ...reply ? { reply } : {} }
+  const reply = line.stage === 'person' ? attentions.length ? attentions[0]?.reply
+    : channel ? channelLink(view, channel) : undefined : undefined
+  return { ...line, attentions, attention: attentions[0], ...reply ? { reply } : {} }
 }
 /** Executor slot utilization: `running` worker Sessions in an active turn (which occupy slots and are interrupted by a restart), and tickets `queued` for a slot. */
 export interface ExecutorLoad { running: number; queued: number }
@@ -71,7 +79,7 @@ export function ticketDetail(host: ViewHost, id: string) {
   }
   // Pass `human = false` for bot-originated mandates so the Source kind still labels the actor as a bot if removed from the policy list.
   const human = ticket.mandate.basis.via !== 'bot'
-  return { ...ticketLine(view, ticket), mandate: { ...ticket.mandate, actor: view.actor(ticket.mandate.actor, human) },
+  return { ...ticketRow(view, ticket), mandate: { ...ticket.mandate, actor: view.actor(ticket.mandate.actor, human) },
     basis: basisFacts(ticket.mandate.basis, view.rule), paused: store.settings().paused,
     channels: ticket.channels.map(channel => channelLink(view, channel)),
     decision: decision ? decisionView(view, decision) : undefined,

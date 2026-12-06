@@ -50,6 +50,42 @@ describe('Watchdog', () => {
       ['attention-old', 'attention_overdue'],
       ['delivery-old', 'delivery_failing'],
     ])
+    expect(findings.find(f => f.ticketId === 'attention-old')).toMatchObject({
+      key: 'attention_overdue:attention-old:att1', attentionId: 'att1',
+    })
+  })
+
+  it('checks an older second question while preserving delivery and attention priority over reviews', () => {
+    const nowMs = BASE + 3 * 60 * 60_000
+    const first = { id: 'new', question: 'New question?', at: iso(nowMs - BASE - 60_000) }
+    const second = { id: 'old', question: 'Old question?', at: iso(0) }
+    const ticket = makeTicket('questions', { attention: first, attentions: [first, second], review: { state: 'pending', at: iso(0) } })
+    expect(patrolFindings([ticket], nowMs)).toEqual([expect.objectContaining({
+      key: 'attention_overdue:questions:old', ticketId: 'questions', attentionId: 'old', kind: 'attention_overdue',
+    })])
+    expect(patrolFindings([{ ...ticket, delivery: { error: 'Timeout', at: iso(0) } }], nowMs).map(f => f.kind))
+      .toEqual(['delivery_failing'])
+    expect(patrolFindings([{ ...ticket, attentions: [first] }], nowMs).map(f => f.kind)).toEqual(['review_overdue'])
+  })
+
+  it('gives overdue questions independent signatures and does not wake again when their order changes', () => {
+    const questions = [{ id: 'q1', question: 'First?', at: iso(0) }, { id: 'q2', question: 'Second?', at: iso(0) }]
+    let ticket = makeTicket('questions', { attention: questions[0], attentions: questions })
+    const relays: string[] = []
+    const watchdog = new Watchdog({
+      store: { tickets: { open: () => [ticket] } }, paused: () => false,
+      relay: (_id, text) => relays.push(text), now: () => BASE + 3 * 60 * 60_000,
+    })
+    expect(watchdog.tick(true).map(f => f.key)).toEqual(['attention_overdue:questions:q1', 'attention_overdue:questions:q2'])
+    expect(JSON.parse(relays[0]!).findings).toEqual(questions.map(question => expect.objectContaining({
+      ticket_id: 'questions', attention_id: question.id, kind: 'attention_overdue', read: 'ticket/questions',
+    })))
+    ticket = { ...ticket, attention: questions[1], attentions: questions.slice().reverse() }
+    expect(watchdog.tick(true)).toHaveLength(2)
+    expect(relays).toHaveLength(1)
+    ticket = { ...ticket, attentions: [questions[1]!] }
+    expect(watchdog.tick(true).map(f => f.attentionId)).toEqual(['q2'])
+    expect(relays).toHaveLength(2)
   })
 
   it('wakes the main Session only when the finding signature changes and skips while paused', () => {

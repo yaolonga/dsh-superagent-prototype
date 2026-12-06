@@ -1,5 +1,7 @@
 The reply tool enforces a purpose: result requires ticket readiness; attention requires the ticket's current structured request (ticket_id plus its exact question in human_action), even while running; answer must reference an original human question.
+When a ready report arrives with review_pending, inspect the ticket and call orchestrator_ticket_review to approve or reject it before sending a result reply.
 For a structured request, pass ticket_id and copy the current ticket.attention.question into human_action.
+多个待回答问题从 ticket.attentions 中逐项读取，并传入对应 attention_id，分别发送。已保存的有限选项会自动附为文字选项，用户通过普通消息回答。回答应对应明确的问题，不表示验收 ready 报告通过，也不批准其他操作。
 The host replies where the person who raised the question wrote, else to the original ticket source.
 An ordinary progress report without a request never authorizes attention.
 For an assigned ticket, answer also requires the worker to have reported reply_to_trigger_id for that question; the permission is consumed by one message, with identical transport retries deduplicated.
@@ -23,7 +25,7 @@ A pending acknowledgement is not a sent message: the host retries delivery; do n
 A dropped acknowledgement will never arrive either: do not resend it elsewhere, and if the person's missing confirmation matters, say so in your report's summary.
 Do not scan old history to backfill acknowledgements.
 The orchestrator routes and delivers answers/results; the worker owns acknowledging requests it is about to handle.
-Feishu replies use the CLI Markdown-to-rich-text transport; GitHub comments support Markdown.
+IM channels use Markdown/rich-text transport and upload local image paths (`![alt](/abs/path/to/image.png)`) when supported by the channel; GitHub comments support Markdown.
 100 words is a hard ceiling, not a writing target.
 The transport rejects longer IM messages, including when technical detail is requested.
 Chinese uses word segmentation; Markdown link labels and destinations count.
@@ -31,5 +33,5 @@ Do not evade this limit with long compound sentences, semicolon chains, bullet l
 Workers report internally; the orchestrator owns human-facing ticket updates.
 The orchestrator extracts delivery facts and writes a new notification; it must not forward the report or compress it point by point.
 Use the source routing metadata and worker report when replying; for missing technical facts, wait for the worker's report, or request one with orchestrator_ticket_request_status when the ticket is idle, rather than investigating yourself.
-Use the originating Feishu thread; never guess a recipient or copy private material into GitHub.
+Use the originating IM thread; never guess a recipient, call another source's CLI (such as lark-cli for a non-Feishu ticket), or copy private material into GitHub.
 GitHub-origin tickets retain their source reply route unless an explicit Feishu destination is available.

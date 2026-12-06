@@ -7,6 +7,7 @@ import type { Settings as SettingsValue, SettingsBlock, SettingsOrigin, Settings
 import type { SourceHost } from '../sources/host.ts'
 import type { HealthBoard, HealthEntry } from '../infra/health.ts'
 import type { SourceRegistry } from '../sources/registry.ts'
+import { clearsSourceSecret, redactSourceConfig, resolveSecretEdits, sourceSecretStatus, sourceSecretsChanged } from '../sources/secrets.ts'
 import { resolveRoleModel } from './role-models.ts'
 import { changedPaths, settingsNotice } from './notices.ts'
 import type { Sessions } from './sessions.ts'
@@ -127,14 +128,15 @@ export class Settings {
    * `source:<id>` holding `{ enabled, config }`) along with its current block revision.
    * @throws UserError (`unknownBlock`) when no such settings block exists.
    */
-  block(block: string): { block: string; revision: number; value: unknown } {
+  block(block: string): { block: string; revision: number; value: unknown; secrets?: Record<string, boolean> } {
     const { store, sources } = this.host
     const settings = store.settings(), id = block.startsWith('source:') ? block.slice('source:'.length) : undefined
     const instance = id === undefined ? undefined : sources.instances(settings).find(item => item.id === id)
     const value = block === 'pause' ? { paused: settings.paused } : block === 'policy' || block === 'eval' || block === 'executor' ? settings[block]
-      : instance ? { enabled: instance.enabled, config: instance.config } : undefined
+      : instance ? { enabled: instance.enabled, config: redactSourceConfig(instance.config, sources.kind(instance.kind)?.fields) } : undefined
     if (value === undefined) throw new UserError('unknownBlock', { block })
-    return { block, revision: store.blockRevision(block as SettingsSave), value }
+    return { block, revision: store.blockRevision(block as SettingsSave), value,
+      ...instance ? { secrets: sourceSecretStatus(instance.config, sources.kind(instance.kind)?.fields) } : {} }
   }
   /**
    * Validates and saves one settings block against its `revision`; a no-op save records no new revision, a changed policy
@@ -154,9 +156,15 @@ export class Settings {
     if (!(kind in BLOCKS)) throw new UserError('unknownBlock', { block })
     const rules = BLOCKS[kind as keyof typeof BLOCKS]
     if (kind === 'source' && !sources.kind(id)) throw new UserError('sourceNotInstalled', { source: id })
-    const parsed = rules.parse(value, sources, id)
     const current = store.settings()
+    const fields = kind === 'source' ? sources.kind(id)!.fields : []
+    const incoming = kind === 'source' ? z.object({ enabled: z.boolean(), config: z.unknown() }).parse(value) : undefined
+    const clear = clearsSourceSecret(incoming?.config, fields)
+    const input = incoming ? { ...incoming, config: resolveSecretEdits(incoming.config, current.sources[id]?.config ?? {}, fields) } : value
+    const parsed = rules.parse(input, sources, id)
     const candidate = rules.merge(current, parsed, id)
+    if (kind === 'source' && origin !== 'panel' && sourceSecretsChanged(current.sources[id]?.config ?? {},
+      candidate.sources[id]!.config, fields)) throw new UserError('panelOnlyAccounts')
     const model = block === 'eval' ? candidate.eval.model : block === 'executor' ? candidate.executor.model : null
     const previous = block === 'eval' ? current.eval.model : block === 'executor' ? current.executor.model : null
     if (model && JSON.stringify(model) !== JSON.stringify(previous)) {
@@ -164,7 +172,8 @@ export class Settings {
       catch (error) { throw new UserError('modelUnavailable', { block, error: error instanceof Error ? error.message : String(error) }) }
     }
     rules.guard?.(current, candidate, origin)
-    if (setupChanged(current, candidate)) await this.host.setup.checkAccounts(block, candidate)
+    // An explicit removal intentionally leaves setup waiting for a replacement credential.
+    if (setupChanged(current, candidate) && !clear) await this.host.setup.checkAccounts(block, candidate)
     if (stale()) throw new SettingsConflict('Settings changed during the checks. Reload before saving.')
     // Re-read current settings after async checks in case unrelated blocks were saved concurrently.
     const old = store.settings()

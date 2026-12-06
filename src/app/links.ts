@@ -1,8 +1,8 @@
 /** Source message link resolution and candidate card assembly for the main Session. */
 import type { Candidate, Ticket, Trigger } from '../core/index.ts'
 import type { Commands } from '../infra/commands.ts'
-import { readFeishuLink } from '../sources/feishu-read.ts'
-import { feishuRef, feishuSettings } from '../sources/feishu.ts'
+import { readFeishuLink } from '../sources/feishu/read.ts'
+import { feishuRef, feishuSettings } from '../sources/feishu/index.ts'
 import type { SourceRegistry } from '../sources/registry.ts'
 import { triggerMessage } from '../executor/dsh.ts'
 import { relatedTickets, ticketCard, triggerCard } from './cards.ts'

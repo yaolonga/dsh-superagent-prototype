@@ -11,7 +11,7 @@ it('shows each Source\'s state on the Source status and opens its settings from 
   await mount()
   await click(zh['tab.source'])
   expect(document.querySelector('.dt-status-title')?.textContent).toBe(zh.statusTitle)
-  expect(all('.dt-form > .dt-list > .dt-row .dt-row-name').map(title => title.textContent)).toEqual(['飞书', 'GitHub'])
+  expect(all('.dt-form > .dt-list > .dt-row .dt-row-name').map(title => title.textContent)).toEqual(['飞书', '代码库'])
   expect(all('.dt-form > .dt-list > .dt-row')[0]!.querySelector('.dt-row-meta')?.textContent).toBe('24 小时到达 12被过滤 2最近 ' + document.querySelector('.dt-row-meta time, .dt-row-meta .dt-lv:last-child .dt-lv-value')?.textContent)
   expect(text()).toContain(zh['sourceState.error'])
   expect(text()).toContain('socket closed')
@@ -64,7 +64,7 @@ it('renders each Source\'s settings from its kind\'s fields and saves one Source
   await click(zh['tab.source'])
   await click(find(zh['tab.settings'], '.dt-status-head button'))
   const cards = all('.dt-card')
-  expect(cards.map(card => card.querySelector('.dt-row-title')?.firstChild?.textContent)).toEqual(['飞书', 'GitHub'])
+  expect(cards.map(card => card.querySelector('.dt-row-title')?.firstChild?.textContent)).toEqual(['飞书', '代码库'])
   const feishu = cards[0]!
   expect(feishu.textContent).toContain('接收的群')
   await click([...feishu.querySelectorAll('button')].find(button => button.textContent === '添加')!)
@@ -83,7 +83,7 @@ it('renders each Source\'s settings from its kind\'s fields and saves one Source
       directMessages: false } } } })
   expect(server.settings.sources.feishu!.config).toMatchObject({ directMessages: false })
   const github = all('.dt-card')[1]!
-  await click('运行来源：GitHub')
+  await click('运行来源：代码库')
   server.revisions['source:github'] = 5
   await act(async () => { github.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })) }); await settle()
   // Another save changed nothing this draft changed, so the draft moves onto the newer revision and saves from there.
@@ -99,24 +99,32 @@ it('shows the account each CLI signs in as, and keeps a saved CLI on screen whil
   const github = all('.dt-card')[1]!
   expect(github.textContent).toContain('当前账号 @agent-bot')
   const labels = () => [...github.querySelectorAll('label')].map(label => label.textContent)
-  expect(labels()).toEqual(['监听的仓库', '智能体的 GitHub CLI'])
+  expect(labels()).toEqual(['托管平台', '监听的仓库', 'GitHub CLI'])
+  // Switching to Gitea hides GitHub CLI and shows only Gitea's fields, with a repository-switch warning on save bar.
+  await click('Gitea')
+  expect(labels()).toEqual(['托管平台', '监听的仓库', '平台地址', '访问令牌'])
+  expect(field<HTMLInputElement>('平台地址').placeholder).toBe('https://git.example.com')
+  expect(field<HTMLInputElement>('访问令牌').placeholder).toContain('Personal Access Token')
+  expect(github.textContent).toContain(zh.repoSwitchWarning)
+  await click('GitHub')
+  expect(labels()).toEqual(['托管平台', '监听的仓库', 'GitHub CLI'])
   expect(field<HTMLInputElement>('监听的仓库').value).toBe('acme/widgets')
   // A fact describes the saved value, so an edited CLI shows none until it is saved.
-  await type(field<HTMLInputElement>('智能体的 GitHub CLI'), 'gh-other')
+  await type(field<HTMLInputElement>('GitHub CLI'), 'gh-other')
   expect(github.textContent).not.toContain('当前账号 @agent-bot')
   await click(zh.discard)
   expect(github.textContent).toContain('当前账号 @agent-bot')
   await click([...github.querySelectorAll<HTMLElement>('[data-disclosure-row]')].find(row => row.textContent?.includes('高级'))!)
-  expect(labels()).toEqual(['监听的仓库', '智能体的 GitHub CLI', '轮询间隔 / 秒', '连续失败几次后报告异常'])
+  expect(labels()).toEqual(['托管平台', '监听的仓库', 'GitHub CLI', '基准分支', '轮询间隔 / 秒', '连续失败几次后报告异常'])
   expect(all('.dt-card')[0]!.textContent).toContain('当前机器人 Widgets Bot')
-  await type(field<HTMLInputElement>('智能体的 GitHub CLI'), '/opt/bin/gh-agent')
+  await type(field<HTMLInputElement>('GitHub CLI'), '/opt/bin/gh-agent')
   expect(github.textContent).toContain('保存会重启 dsh-superagent：2 个进行中的派工会中断，并带恢复说明重新开始。')
   await act(async () => { github.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })) }); await settle()
   expect(server.settings.sources.github!.config).toMatchObject({ cli: '/opt/bin/gh-agent' })
   expect(text()).toContain(zh.savedRestarting)
   // The saved value stays, and the card's fields are disabled, until the saved revision returns with the restarted dsh-superagent.
-  expect(field<HTMLInputElement>('智能体的 GitHub CLI').value).toBe('/opt/bin/gh-agent')
-  expect(field('智能体的 GitHub CLI').matches(':disabled')).toBe(true)
+  expect(field<HTMLInputElement>('GitHub CLI').value).toBe('/opt/bin/gh-agent')
+  expect(field('GitHub CLI').matches(':disabled')).toBe(true)
   expect(sessionStorage.getItem('dsh-superagent/draft/master/source:github')).toBeNull()
 })
 
@@ -200,7 +208,7 @@ it('shows a Source\'s health in the interface language, and a diagnostic as repo
     error: 'EOF' } } }
   await mount()
   await click(zh['tab.source'])
-  const github = all('.dt-form > .dt-list > .dt-row').find(row => row.querySelector('.dt-row-name')?.textContent === 'GitHub')!
+  const github = all('.dt-form > .dt-list > .dt-row').find(row => row.querySelector('.dt-row-name')?.textContent === '代码库')!
   expect(github.textContent).toContain('GitHub 来源：连续 3 次轮询失败，最近一次：EOF')
   expect(github.textContent).not.toContain('consecutive')
   const feishu = all('.dt-form > .dt-list > .dt-row').find(row => row.querySelector('.dt-row-name')?.textContent === '飞书')!
@@ -270,10 +278,10 @@ it('reads the settings again as soon as dsh-superagent answers after a save rest
   onTestFinished(() => { vi.useRealTimers() })
   at({ page: 'settings', query: { group: 'source' } })
   await mount()
-  await type(field<HTMLInputElement>('智能体的 GitHub CLI'), '/opt/bin/gh-agent')
+  await type(field<HTMLInputElement>('GitHub CLI'), '/opt/bin/gh-agent')
   const github = all('.dt-card')[1]!
   await act(async () => { github.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })) }); await settle()
-  expect(field('智能体的 GitHub CLI').matches(':disabled')).toBe(true)
+  expect(field('GitHub CLI').matches(':disabled')).toBe(true)
   // dsh-superagent restarts: DSH answers with empty 404s, then it answers again.
   server.down = true
   await act(async () => { await vi.advanceTimersByTimeAsync(1000) }); await settle()
@@ -281,6 +289,6 @@ it('reads the settings again as soon as dsh-superagent answers after a save rest
   const reads = server.requests.filter(request => request.path === 'settings').length
   await act(async () => { await vi.advanceTimersByTimeAsync(1000) }); await settle()
   expect(server.requests.filter(request => request.path === 'settings').length).toBeGreaterThan(reads)
-  expect(field('智能体的 GitHub CLI').matches(':disabled')).toBe(false)
-  expect(field<HTMLInputElement>('智能体的 GitHub CLI').value).toBe('/opt/bin/gh-agent')
+  expect(field('GitHub CLI').matches(':disabled')).toBe(false)
+  expect(field<HTMLInputElement>('GitHub CLI').value).toBe('/opt/bin/gh-agent')
 })

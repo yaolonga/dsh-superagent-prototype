@@ -3,7 +3,7 @@ import { bindScopeParent } from '@deepseek-ai/dsh-scope'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { DatabaseSync } from 'node:sqlite'
-import { join } from 'node:path'
+import { delimiter, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest'
 import type { UserMessage } from '@deepseek-ai/dsh-llm'
 import { renderPrompt } from '@deepseek-ai/dsh-system-prompt'
@@ -17,17 +17,19 @@ import type { Machine } from '../src/deployment.ts'
 import { SCHEMA_VERSION, Store } from '../src/app/store.ts'
 import { TextCache } from '../src/app/cache.ts'
 import { KV } from '../src/kv.ts'
+import { githubState } from '../src/sources/repo/github/state.ts'
+import { repoThreadId } from '../src/sources/repo/github/trigger.ts'
 import { SettingsSchema, policyVersion, type SettingsOrigin } from '../src/policy.ts'
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs'
-import { feishuKind } from '../src/sources/feishu.ts'
-import { githubKind, pollRound } from '../src/sources/github.ts'
+import { feishuKind } from '../src/sources/feishu/index.ts'
+import { githubKind, pollRound } from '../src/sources/repo/index.ts'
 import { CliError, Commands } from '../src/infra/commands.ts'
 import { UserError, key, runningAssignment, said, threadKey, waitsForPerson, type Trigger } from '../src/core/index.ts'
-import { feishuTrigger } from '../src/sources/feishu.ts'
-import { feishuChannel } from '../src/sources/feishu-trigger.ts'
-import { commentTrigger, githubChannel } from '../src/sources/github-trigger.ts'
+import { feishuTrigger } from '../src/sources/feishu/index.ts'
+import { feishuChannel } from '../src/sources/feishu/trigger.ts'
+import { commentTrigger, githubChannel } from '../src/sources/repo/github/trigger.ts'
 import { IM_WORDS } from '../src/infra/text.ts'
-import { observePull, pullOf } from '../src/sources/github-pull.ts'
+import { observePull, pullOf } from '../src/sources/repo/github/pull.ts'
 import { credentialHelper, workerGitConfig } from '../src/infra/environment.ts'
 import { policyHistory } from '../src/app/settings-history.ts'
 import { overview } from '../src/app/views/overview.ts'
@@ -35,6 +37,9 @@ import { preview, readable } from '../src/app/views/text.ts'
 import { decisionList, search, threadDetail, threadList } from '../src/app/views/threads.ts'
 import { executorLoad, ticketDetail, ticketList } from '../src/app/views/tickets.ts'
 
+const GH_ORIGIN = { provider: 'github' as const, repository: 'acme/widgets' }
+const GH = githubState(GH_ORIGIN)
+const ghThread = (id: number) => `github:${repoThreadId(id, GH_ORIGIN)}`
 let runtime: Runtime
 const viewsOf = (value: Runtime) => ({ store: value.store, sources: value.sources, links: value.links() })
 const overviewOf = (value: Runtime) => overview(viewsOf(value), value.health, policyVersion(value.store.settings()), executorLoad(value.store, value.executor.activeCount()), value.setupProblem ?? value.feishuProblem)
@@ -47,6 +52,8 @@ let sections: Map<string, Section>
 type Guard = (execution?: { name: string; arguments: unknown }) => string | undefined
 let guards: Map<string, Guard>
 let restricts: Map<string, unknown[]>
+/** MCP tool names the mocked DSH registry exposes to every Session, as `@deepseek-ai/dsh-mcp-client` would register them. */
+let mcpTools: string[] = []
 type HttpHandler = (req: unknown, res: unknown) => Promise<void>
 let http: HttpHandler
 async function api(method: string, path: string): Promise<{ status: number; body: unknown }> {
@@ -65,6 +72,7 @@ const runTool = async (sessionId: string, name: string, args: unknown) => {
   return output as Record<string, unknown>
 }
 function subscribe(ticketId: string, ref: { source: string; id: string }): void {
+  if (ref.source === 'github' && /^\d+$/.test(ref.id)) ref = { ...ref, id: repoThreadId(ref.id, GH_ORIGIN) }
   const key = threadKey(ref)
   const thread = runtime.store.threads.get(key) ?? { key, ref, createdAt: '', subscriptions: [], correlated: [], pending: [], meta: {} }
   runtime.store.threads.save({ ...thread, subscriptions: [...new Set([...thread.subscriptions, ticketId])] })
@@ -158,6 +166,7 @@ beforeEach(async () => {
   sections = new Map()
   guards = new Map()
   restricts = new Map()
+  mcpTools = []
   deliveries = vi.fn()
   controller = {
     create: vi.fn(async ({ sessionId, agentPreset }) => {
@@ -173,10 +182,11 @@ beforeEach(async () => {
         // Preset tools are inherited; subagent is registered on the agent itself and cannot be named by restrict.
         get: (name: string, scope?: object) => {
           const own = scope === agents.get(sessionId)
-          return (scope === preset || own) && inherited.includes(name) || own && name === 'subagent' ? { name } : undefined
+          return (scope === preset || own) && [...inherited, ...mcpTools].includes(name) || own && name === 'subagent' ? { name } : undefined
         },
+        schemas: (scope?: object) => (scope === preset || scope === agents.get(sessionId)) ? [...inherited, ...mcpTools].map(name => ({ name })) : [],
         restrict: vi.fn((rule: { allow: string[] }) => {
-          if (rule.allow.some(name => !inherited.includes(name))) throw new Error('Restriction names a non-inherited tool')
+          if (rule.allow.some(name => ![...inherited, ...mcpTools].includes(name))) throw new Error('Restriction names a non-inherited tool')
           restricts.set(sessionId, [...restricts.get(sessionId) ?? [], rule]); return () => {}
         }),
         guard: vi.fn((check: Guard) => { guards.set(sessionId, check); return () => {} }) })
@@ -331,7 +341,7 @@ it('records worker reports, binds the task PR, ends the ticket on ready without 
   const bound = runtime.store.tickets.get(ticket.id)!
   expect(pullOf(bound)).toBe(42)
   expect(bound.attention).toBeUndefined()
-  expect(runtime.store.threads.get('github:42')?.subscriptions).toEqual([ticket.id])
+  expect(runtime.store.threads.get(ghThread(42))?.subscriptions).toEqual([ticket.id])
   await runTool(sessionId, 'orchestrator_report', { state: 'ready', summary: 'reviewed' })
   expect(runtime.store.tickets.get(ticket.id)!.ended).toBeUndefined()
   expect(relays(runtime.masterId).at(-1)).toMatchObject({ kind: 'worker_report', state: 'ready' })
@@ -343,7 +353,7 @@ it('records worker reports, binds the task PR, ends the ticket on ready without 
   const ended = runtime.store.tickets.get(ticket.id)!
   expect(ended).toMatchObject({ ended: expect.objectContaining({ by: 'executor', outcome: 'merged' }) })
   // The ended ticket keeps its Subscription to the PR, so a later human comment there resumes it.
-  expect(runtime.store.threads.get('github:42')?.subscriptions).toEqual([ticket.id])
+  expect(runtime.store.threads.get(ghThread(42))?.subscriptions).toEqual([ticket.id])
   // Its worker's last word was its ready report, so its turn is not cancelled: it ends it itself.
   expect(agents.get(sessionId)!.cancel).not.toHaveBeenCalled()
   const notice = runtime.store.receipts.waiting().find(item => item.kind === 'notice')
@@ -354,11 +364,11 @@ it('lists each ticket with the Threads it subscribes to, as their Sources descri
   const { sessionId, ticket } = await acceptedTicket()
   await runTool(sessionId, 'orchestrator_report', { state: 'progress', summary: 'pr open', pr_number: 42 })
   const line = () => ticketList(viewsOf(runtime), 'working', 0, 20).items.find(item => item.id === ticket.id)!
-  runtime.store.threads.describe('github:42', { label: '#42 Fix the margin', facts: { number: { value: '#42' }, ci: { label: 'CI', value: { zh: '通过', en: 'passed' } } } })
+  runtime.store.threads.describe(ghThread(42), { label: '#42 Fix the margin', facts: { number: { value: '#42' }, ci: { label: 'CI', value: { zh: '通过', en: 'passed' } } } })
   expect(line()).not.toHaveProperty('prNumber')
-  expect(line().threads).toContainEqual(expect.objectContaining({ key: 'github:42', source: 'github', title: '#42 Fix the margin', facts: { number: { value: '#42' }, ci: { label: 'CI', value: { zh: '通过', en: 'passed' } } } }))
-  runtime.store.threads.describe('github:42', { facts: { ci: null } })
-  expect(line().threads.find(thread => thread.key === 'github:42')!.facts).toEqual({ number: { value: '#42' } })
+  expect(line().threads).toContainEqual(expect.objectContaining({ key: ghThread(42), source: 'github', title: '#42 Fix the margin', facts: { number: { value: '#42' }, ci: { label: 'CI', value: { zh: '通过', en: 'passed' } } } }))
+  runtime.store.threads.describe(ghThread(42), { facts: { ci: null } })
+  expect(line().threads.find(thread => thread.key === ghThread(42))!.facts).toEqual({ number: { value: '#42' } })
 })
 
 it('shows a message that carries JSON, with or without a label, as its label and values on lines', () => {
@@ -457,7 +467,7 @@ it('acknowledges a follow-up from the worker once and rejects events outside the
 it('treats GitHub comments through the same gate: mentions by members are explicit, others need an existing task', async () => {
   const stranger = commentTrigger({ id: 1, body: 'looks wrong', user: { login: 'someone' }, html_url: 'https://github.com/acme/widgets/pull/7#issuecomment-1', created_at: '2026-09-09T00:00:00Z' }, { number: 7, isPr: true }, 'conversation', 'agent-bot')
   await receive(stranger)
-  expect(runtime.store.decisions.byThread('github:7')).toEqual([expect.objectContaining({ kind: 'ignore', reason: [expect.objectContaining({ code: 'not_a_member' })] })])
+  expect(runtime.store.decisions.byThread(ghThread(7))).toEqual([expect.objectContaining({ kind: 'ignore', reason: [expect.objectContaining({ code: 'not_a_member' })] })])
   const mention = commentTrigger({ id: 2, body: '@agent-bot please fix', user: { login: 'alice' }, html_url: 'https://github.com/acme/widgets/pull/7#issuecomment-2', created_at: '2026-09-09T00:01:00Z' }, { number: 7, isPr: true }, 'conversation', 'agent-bot')
   await receive(mention)
   expect(relays(runtime.masterId).at(-1)).toMatchObject({ kind: 'candidate', strength: 'explicit', trigger_id: mention.id })
@@ -479,11 +489,11 @@ it('relays an allowed sender\'s mention in a new Issue as an explicit candidate 
   vi.spyOn(Commands.prototype, 'run').mockResolvedValue(`HTTP/2.0 200 OK\r\nX-Poll-Interval: 60\r\n\r\n${JSON.stringify([notification])}`)
   vi.spyOn(Commands.prototype, 'gh').mockResolvedValue(issue)
   vi.spyOn(Commands.prototype, 'pages').mockResolvedValue([])
-  runtime.store.set('github-since', '2026-09-08T23:59:00.000Z')
+  runtime.store.set(GH.since, '2026-09-08T23:59:00.000Z')
   await pollRound(runtime.context(githubKind))
   await runtime.idle()
   const candidate = relays(runtime.masterId).at(-1)
-  expect(candidate).toMatchObject({ kind: 'candidate', strength: 'explicit', trigger_id: key('github-issue', '12'), thread: 'github:12' })
+  expect(candidate).toMatchObject({ kind: 'candidate', strength: 'explicit', trigger_id: key('github-issue', 'https://github.com', 'acme/widgets', '12'), thread: ghThread(12) })
 })
 
 it('ignores an allowed sender\'s new Issue that does not mention the agent, and an unlisted sender\'s mention, from the poll that reads them', async () => {
@@ -494,16 +504,16 @@ it('ignores an allowed sender\'s new Issue that does not mention the agent, and 
     vi.spyOn(Commands.prototype, 'run').mockResolvedValue(`HTTP/2.0 200 OK\r\nX-Poll-Interval: 60\r\n\r\n${JSON.stringify([notification])}`)
     vi.spyOn(Commands.prototype, 'gh').mockResolvedValue(issue)
     vi.spyOn(Commands.prototype, 'pages').mockResolvedValue([])
-    runtime.store.set('github-since', '2026-09-08T23:59:00.000Z')
+    runtime.store.set(GH.since, '2026-09-08T23:59:00.000Z')
     await pollRound(runtime.context(githubKind))
     await runtime.idle()
   await runtime.idle()
-    return key('github-issue', String(number))
+    return key('github-issue', 'https://github.com', 'acme/widgets', String(number))
   }
   const quiet = await poll(12, 'The login page fails after the update', 'alice')
-  expect(runtime.store.decisions.byThread('github:12')).toEqual([expect.objectContaining({ kind: 'ignore', reason: [{ code: 'no_mention', triggerId: quiet }] })])
+  expect(runtime.store.decisions.byThread(ghThread(12))).toEqual([expect.objectContaining({ kind: 'ignore', reason: [{ code: 'no_mention', triggerId: quiet }] })])
   const stranger = await poll(13, '@agent-bot please fix the login', 'mallory')
-  expect(runtime.store.decisions.byThread('github:13')).toEqual([expect.objectContaining({ kind: 'ignore', reason: [{ code: 'not_a_member', triggerId: stranger }] })])
+  expect(runtime.store.decisions.byThread(ghThread(13))).toEqual([expect.objectContaining({ kind: 'ignore', reason: [{ code: 'not_a_member', triggerId: stranger }] })])
   expect(relays(runtime.masterId).filter(item => item.kind === 'candidate')).toEqual([])
 })
 
@@ -577,8 +587,8 @@ it('lets an Executor drop only its own ticket from a thread it finds unrelated, 
   await vi.waitFor(() => expect(JSON.stringify(vi.mocked(inject).mock.calls)).toContain('thread_unrelated'))
   await expect(runTool(sessionId, 'orchestrator_thread_unrelated', { thread: 'feishu:oc_side:om_side', reason: 'again' })).rejects.toThrow('does not follow that thread')
   await expect(runTool(sessionId, 'orchestrator_thread_unrelated', { thread: threadKey(trigger.threads[0]!), reason: 'no' })).rejects.toThrow('the ticket started on')
-  runtime.engine.bindThread(ticket.id, { source: 'github', id: '7' }, true)
-  await expect(runTool(sessionId, 'orchestrator_thread_unrelated', { thread: 'github:7', reason: 'no' })).rejects.toThrow('pull request')
+  runtime.engine.bindThread(ticket.id, { source: 'github', id: repoThreadId(7, GH_ORIGIN) }, true)
+  await expect(runTool(sessionId, 'orchestrator_thread_unrelated', { thread: ghThread(7), reason: 'no' })).rejects.toThrow('pull request')
   // A worker drops only its own ticket: the other ticket's thread is not one this ticket follows.
   await expect(runTool(sessionId, 'orchestrator_thread_unrelated', { thread: threadKey(other.trigger.threads[0]!), reason: 'no' })).rejects.toThrow('does not follow that thread')
 })
@@ -722,7 +732,7 @@ it('links Channels and Threads for people, finds tickets by a bare PR number, an
   expect(ticketDetail(viewsOf(runtime), ticket.id)!.channels).toEqual([expect.objectContaining({ source: 'feishu', url: chatLink })])
   expect(threadDetail(viewsOf(runtime), home, undefined, 10)!.url).toBe(chatLink)
   // A pull request the Ticket opened is a Thread it follows as its own.
-  runtime.store.tickets.save({ ...runtime.store.tickets.get(ticket.id)!, follows: [{ thread: 'github:4996', own: true }] })
+  runtime.store.tickets.save({ ...runtime.store.tickets.get(ticket.id)!, follows: [{ thread: ghThread(4996), own: true }] })
   expect(search(viewsOf(runtime), '4996', new TextCache(0)).tickets).toEqual([expect.objectContaining({ id: ticket.id })])
   expect(threadList(viewsOf(runtime), 'subscribed', 0, 10).items.map(thread => thread.key)).toEqual([home])
   runtime.engine.stopTicket(ticket.id)
@@ -747,7 +757,7 @@ it('queues a requeued trigger visibly and tells the orchestrator', async () => {
   await receive(stranger)
   runtime.store.saveSettings({ ...runtime.store.settings(), paused: true })
   expect(runtime.engine.reevaluate(stranger.id)).toBe(true)
-  expect(threadDetail(viewsOf(runtime), 'github:8', undefined, 50)!.timeline[0]!.disposition).toMatchObject({ queued: true })
+  expect(threadDetail(viewsOf(runtime), ghThread(8), undefined, 50)!.timeline[0]!.disposition).toMatchObject({ queued: true })
   await vi.waitFor(() => expect(agents.get(runtime.masterId)!.inject).toHaveBeenCalled())
 })
 
@@ -771,7 +781,7 @@ it('asks a question where the human message that raised it was written, not in t
 it('finds triggers by #PR number, GitHub link prefix and Feishu message id', async () => {
   const comment = commentTrigger({ id: 4, body: 'please check', user: { login: 'alice' }, html_url: 'https://github.com/acme/widgets/pull/9#issuecomment-4', created_at: '2026-09-09T00:00:00Z' }, { number: 9, isPr: true }, 'conversation', 'agent-bot')
   await receive(comment)
-  expect(search(viewsOf(runtime), '#9', new TextCache(0)).threads).toEqual([expect.objectContaining({ key: 'github:9' })])
+  expect(search(viewsOf(runtime), '#9', new TextCache(0)).threads).toEqual([expect.objectContaining({ key: ghThread(9) })])
   expect(search(viewsOf(runtime), 'https://github.com/acme/widgets/pull/9', new TextCache(0)).items.map(item => item.id)).toContain(comment.id)
   const message = feishu('30', '随便说说', { mentions: [] })
   await receive(message)
@@ -853,7 +863,7 @@ it('reports each setup problem where the operator fixes it, and checks the agent
   const check = subprocess.spawn.mock.calls.map(([spec]) => spec.argv).find(argv => argv.includes(AGENT()))!
   expect(check[0]).toBe('env')
   expect(check[1]!.startsWith('PATH=')).toBe(true)
-  expect(check[1]!.slice('PATH='.length).split(':')).not.toContain(join(directory, 'worker-bin'))
+  expect(check[1]!.slice('PATH='.length).split(delimiter)).not.toContain(join(directory, 'worker-bin'))
   const valid = { ...answers }
   // git older than 2.32 ignores GIT_CONFIG_GLOBAL and reads the operator's configuration.
   answers = { ...valid, [HELPERS]: 'file:/home/me/.gitconfig\0!gh auth git-credential\0' }
@@ -967,7 +977,7 @@ it('runs setup again while the Feishu bot check failed, and restores the process
   await broken.ready
   expect(broken.setupProblem).toMatchObject({ place: 'deployment', code: 'gitTooOld' })
   expect(process.env.GIT_CONFIG_GLOBAL).toBeUndefined()
-  expect(process.env.PATH?.split(':')).not.toContain(join(directory, 'worker-bin'))
+  expect(process.env.PATH?.split(delimiter)).not.toContain(join(directory, 'worker-bin'))
 })
 
 it('writes worker shims and the agent environment from the configuration only, and restores the environment on stop', async () => {
@@ -978,16 +988,16 @@ it('writes worker shims and the agent environment from the configuration only, a
   const next = await restart({}, { feishu: null })
   await next.ready
   expect(readdirSync(bin).sort()).toEqual(['gh', 'lark-cli', 'personal-gh'])
-  expect(readFileSync(join(bin, 'personal-gh'), 'utf8')).toContain('personal-gh is blocked in this installation; use gh, which acts as agent-bot.')
+  expect(readFileSync(join(bin, 'personal-gh'), 'utf8')).toContain('personal-gh is blocked in this installation; it acts as agent-bot.')
   expect(readFileSync(join(bin, 'lark-cli'), 'utf8')).toContain('lark-cli is unavailable: this installation has no Feishu bot.')
   expect(readFileSync(join(bin, 'gh'), 'utf8')).toContain(`exec '${AGENT()}'`)
-  expect(readFileSync(workerGitConfig(directory), 'utf8')).toContain(`[credential "https://github.com"]\n\thelper = "${credentialHelper(AGENT())}"`)
+  expect(readFileSync(workerGitConfig(directory), 'utf8')).toContain(`[credential "https://github.com"]\n\thelper = "${credentialHelper(AGENT()).replace(/[\\"]/g, char => `\\${char}`)}"`)
   expect(process.env).toMatchObject({ GIT_CONFIG_GLOBAL: workerGitConfig(directory), GIT_CONFIG_NOSYSTEM: '1' })
   expect(process.env.GIT_AUTHOR_NAME).toBeUndefined()
-  expect(process.env.PATH?.split(':')[0]).toBe(bin)
+  expect(process.env.PATH?.split(delimiter)[0]).toBe(bin)
   await next.stop()
   expect(process.env.GIT_CONFIG_GLOBAL).toBeUndefined()
-  expect(process.env.PATH?.split(':')).not.toContain(bin)
+  expect(process.env.PATH?.split(delimiter)).not.toContain(bin)
 })
 
 it('waits for setup when the shim directory holds a file dsh-superagent did not write, and leaves the file alone', async () => {
@@ -1072,7 +1082,7 @@ it('leaves auto-merge to the delivery requirements, with the agent\'s own gh and
   expect(delivery).toContain('it changes fewer than 200 lines (additions plus deletions);')
   // Auto-merge is never enabled as the agent account; only a merge CLI the section names enables it.
   expect(delivery).toContain('Never enable auto-merge as the agent account')
-  expect(delivery).toContain('<merge CLI> pr merge <number> --auto --merge --match-head-commit <sha>')
+  expect(delivery).toContain("enable it only with the repository provider's merge CLI this section names, using that CLI's documented command and the exact reviewed head revision.")
   expect(runtime.prompts.preview(runtime.prompts.current().config).worker).not.toContain('gh-merge')
 })
 
@@ -1133,8 +1143,8 @@ it('runs a GitHub-only deployment: the GitHub part of the Policy decides alone, 
 
 it('credits each human reviewer once in the default delivery requirements on every commit of the PR, never with an empty commit', async () => {
   const delivery = runtime.prompts.current().config.delivery
-  expect(delivery).toContain('Co-authored-by: <name or login> <id+login@users.noreply.github.com>')
-  expect(delivery).toContain('on every commit of the PR branch')
+  expect(delivery).toContain('Co-authored-by')
+  expect(delivery).toContain('on every commit of its branch:')
   expect(delivery).toContain('git filter-branch -f --msg-filter')
   expect(delivery).toContain('Never push an empty commit to credit a reviewer.')
   expect(delivery).toContain('Do not credit bots')
@@ -1566,6 +1576,24 @@ it('refuses an ended ticket\'s worker its tools, and restricts the main Session 
   expect(restricts.get(sessionId)).toEqual([{ allow: ['read', 'read_image', 'grep', 'bash', 'job_output', 'job_list', 'job_kill', 'web_search', 'skill'] }])
 })
 
+it('keeps the profile\'s MCP tools in a worker\'s allowlist, and leaves the main Session without them', async () => {
+  mcpTools = ['mcp__demo__ping']
+  const { sessionId } = await acceptedTicket()
+  expect(restricts.get(sessionId)).toEqual([{ allow: ['read', 'read_image', 'grep', 'bash', 'job_output', 'job_list', 'job_kill', 'web_search', 'skill', 'mcp__demo__ping'] }])
+  expect(restricts.get(runtime.masterId)).toEqual([{ allow: ['skill', 'bash', 'read', 'read_image', 'job_output', 'job_list', 'job_kill'] }])
+})
+
+it('blocks a surviving worker from using tool credentials after its execution repository changes', async () => {
+  const { ticket, sessionId } = await acceptedTicket()
+  const stored = runtime.store.tickets.get(ticket.id)!
+  const call = { name: 'bash', arguments: { command: 'git fetch origin' } }
+  expect(guards.get(sessionId)!(call)).toBeUndefined()
+  runtime.store.tickets.save({ ...stored, execution: { ...stored.execution!, repositoryOrigin: { provider: 'gitea', baseUrl: 'https://other.example/forge', repository: 'other/repo' } } })
+  expect(guards.get(sessionId)!(call)).toContain('Ticket repository is unknown or differs')
+  runtime.store.tickets.save({ ...stored, execution: { ...stored.execution!, repositoryOrigin: null } })
+  expect(guards.get(sessionId)!(call)).toContain('Ticket repository is unknown or differs')
+})
+
 it('gives an explicit ticket\'s worker a prompt without the limits of an inferred Mandate', async () => {
   const { sessionId } = await acceptedTicket()
   await runtime.idle()
@@ -1769,6 +1797,8 @@ it('ends the main Session\'s prompt with its Policy section, each rule on one li
   // Nothing follows the section, whose lines after its head are exactly the enabled rules.
   expect(policy.trimEnd().split('\n').slice(2)).toEqual(runtime.store.settings().policy.rules.filter(rule => rule.enabled)
     .map(rule => rule.id === 'copy' ? '- Copy fixes (copy): Fix typos. - Keep the tone. ## Not a heading' : `- ${rule.name} (${rule.id}): ${rule.instruction}`))
+  expect(prompt.indexOf('Skill environment:')).toBeGreaterThanOrEqual(0)
+  expect(prompt.indexOf('Skill environment:')).toBeLessThan(prompt.indexOf('## Policy'))
   expect(prompt.indexOf('## Policy')).toBeGreaterThan(prompt.indexOf('Execution environment'))
   expect((tools.get(runtime.masterId)!.get('orchestrator_eval') as unknown as { description: string }).description).not.toMatch(/rules/)
 })
@@ -1793,4 +1823,43 @@ it('keeps the Policy the main Session judges by in its prompt, after admission a
   await runtime.settings.save('policy', { ...saved.policy, rules: rules.map(rule => ({ ...rule, enabled: false })) }, runtime.store.blockRevision('policy'), 'panel')
   expect(policy()).toContain('No rule is enabled: a proactive candidate can only be ignored.')
   expect(policy()).toContain('The accept mode and the rules decide proactive candidates only')
+})
+
+it('exposes skill_env and run_skill_command to both orchestrator and worker when skillEnvFile is configured, and protects the manifest', async () => {
+  const manifestPath = join(directory, 'skill-env.json')
+  writeFileSync(manifestPath, JSON.stringify({ skills: { demo: [{ key: 'DEMO_TOKEN', label: 'Demo', type: 'secret', value: 'sec-123' }] } }))
+  const next = await restart({ skillEnvFile: manifestPath })
+  await next.ready
+  next.sources.register(feishuKind); next.sources.register(githubKind)
+  next.store.saveSettings({ ...next.store.settings(), policy: { ...next.store.settings().policy, sources: { feishu: { allowed: [{ id: MEMBER, name: 'Alice' }], syncChat: CHAT }, github: { allowed: [{ id: 'alice' }] } } }, eval: { ...next.store.settings().eval, mode: 'auto' }, sources: { github: { enabled: true, config: { repository: 'acme/widgets', cli: AGENT() } }, feishu: { enabled: true, config: { cli: BOT(), chats: [{ chatId: CHAT, listen: 'all' }], directMessages: true } } } })
+  const { sessionId } = await acceptedTicket()
+  expect(tools.get(next.masterId)!.has('skill_env')).toBe(true)
+  expect(tools.get(next.masterId)!.has('run_skill_command')).toBe(true)
+  expect(tools.get(sessionId)!.has('skill_env')).toBe(true)
+  expect(tools.get(sessionId)!.has('run_skill_command')).toBe(true)
+  expect((sections.get(next.masterId)!.text as (context: object) => string)({})).toContain('run_skill_command')
+  expect((sections.get(sessionId)!.text as (context: object) => string)({})).toContain('run_skill_command')
+  expect(guards.get(next.masterId)!({ name: 'read', arguments: { file_path: manifestPath } })).toContain('credential')
+  expect(guards.get(sessionId)!({ name: 'bash', arguments: { command: `cat ${manifestPath}` } })).toContain('credential')
+  expect(guards.get(sessionId)!({ name: 'run_skill_command', arguments: { command: `cat ${manifestPath}` } })).toContain('credential')
+
+  // Runtime wires the shared skill factory into a child's own scope, without executor control tools.
+  await (controller.create as (options: { sessionId: string }) => Promise<void>)({ sessionId: 'skill-child' })
+  const child = agents.get('skill-child')! as unknown as { session: { header: { parentSession?: string } } }
+  child.session.header = { parentSession: sessionId }
+  await (next as unknown as { ctx: Context }).ctx.parallel('agent/created', { agent: child } as never)
+  expect([...tools.get('skill-child')!.keys()].sort()).toEqual(['run_skill_command', 'skill_env'])
+  expect(sections.get('skill-child')!.text).toContain('run_skill_command')
+  expect(await runTool('skill-child', 'skill_env', { skill: 'demo' })).toEqual({
+    skills: { demo: [{ key: 'DEMO_TOKEN', label: 'Demo', type: 'secret', configured: true }] },
+  })
+  expect(guards.get('skill-child')!({ name: 'run_skill_command', arguments: { command: `cat ${manifestPath}` } })).toContain('credential')
+
+  // Without explicit skillEnvFile, default <stateDir>/credentials/skill-env.json is used and protected.
+  const def = await restart()
+  await def.ready
+  const defaultManifest = join(directory, 'credentials', 'skill-env.json')
+  expect(tools.get(def.masterId)!.has('skill_env')).toBe(true)
+  expect(guards.get(def.masterId)!({ name: 'read', arguments: { file_path: defaultManifest } })).toContain('credential')
+  expect(guards.get(def.masterId)!({ name: 'bash', arguments: { command: 'rg foo' } })).toContain('credential')
 })

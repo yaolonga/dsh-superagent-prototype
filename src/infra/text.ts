@@ -14,6 +14,12 @@ export function checkedImText(text: string): string {
   if (count > IM_WORDS) throw new Error(`IM message has ${count} words; maximum is ${IM_WORDS}. Rewrite as a short high-level update. Do not split it into multiple messages.`)
   return text
 }
+/** 不支持互动卡片时仍保留可读选项；发送前与入队校验共用同一份正文。 */
+export function choiceText(text: string, options?: readonly { label: string }[]): string {
+  if (!options?.length) return text
+  const choices = options.map((option, index) => `${index + 1}. ${option.label}`).join('\n')
+  return `${text}\n\n${choices}\n可直接回复选项名称，或补充说明。`
+}
 export const fill = (template: string, values: Record<string, string>): string => template.replace(/\{(\w+)\}/g, (_, name: string) => values[name] ?? '')
 /** Case-insensitive comparison for GitHub logins and repository names. */
 export const sameName = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase()

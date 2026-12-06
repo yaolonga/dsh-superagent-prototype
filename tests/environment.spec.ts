@@ -1,6 +1,7 @@
 import { execFile, spawn } from 'node:child_process'
 import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
+import { createServer } from 'node:http'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -36,7 +37,7 @@ describe('worker shims', () => {
     await writeEnvironment(testDeployment({ stateDir: dir, feishu: undefined }), ['personal-gh'])
     const bin = workerBin(dir)
     await expect(exec(join(bin, 'lark-cli'), ['im', '+chat-list'])).rejects.toMatchObject({ code: 1, stderr: 'lark-cli is unavailable: this installation has no Feishu bot.\n' })
-    await expect(exec(join(bin, 'personal-gh'), [])).rejects.toMatchObject({ code: 1, stderr: 'personal-gh is blocked in this installation; use gh, which acts as agent-bot.\n' })
+    await expect(exec(join(bin, 'personal-gh'), [])).rejects.toMatchObject({ code: 1, stderr: 'personal-gh is blocked in this installation; it acts as agent-bot.\n' })
   })
   it('keep `gh` and `lark-cli` working, and shim no `git`, when the blocked commands name the commands workers need', async () => {
     const gh = program(join(dir, 'gh-agent'), 'echo gh "$@"'), lark = program(join(dir, 'lark-bot'), 'echo lark "$@"')
@@ -72,6 +73,78 @@ describe('worker shims', () => {
 })
 
 describe('agent git configuration', () => {
+  it.skipIf(process.platform === 'win32')('returns Gitea git credentials only for the configured protocol, host, port and repository path', async () => {
+    await writeEnvironment(testDeployment({ stateDir: dir, provider: 'gitea', repository: 'team/demo',
+      gitea: { baseUrl: 'https://git.example.com:8443/Code', token: 'fixture-pat', login: 'bot', noreply: 'bot@example.com' } }), [])
+    const helper = join(workerBin(dir), 'git-credential-forge')
+    const query = async (value: string, operation = 'get') => {
+      const request = exec('sh', [helper, operation])
+      request.child.stdin?.end(value + '\n\n')
+      return (await request).stdout
+    }
+    const valid = 'protocol=https\nhost=git.example.com:8443\npath=Code/team/demo.git'
+    expect(await query(valid)).toBe('username=bot\npassword=fixture-pat\n')
+    for (const other of [valid.replace('https', 'http'), valid.replace(':8443', ''), valid.replace('Code/', 'code/'),
+      valid.replace('team/demo', 'team/other'), 'protocol=https\nhost=git.example.com:8443']) {
+      expect(await query(other)).toBe('')
+    }
+    expect(await query(valid, 'store')).toBe('')
+    expect(readFileSync(workerGitConfig(dir), 'utf8')).toContain('useHttpPath = true')
+  })
+
+  it('passes Gitea API credentials through stdin, preserves subpaths, and redacts failed and successful output', async () => {
+    const requests: { path: string; auth: string | undefined; body: string; method: string | undefined }[] = []
+    const token = 'fixture-api-pat'
+    const server = createServer(async (request, response) => {
+      let body = ''
+      for await (const chunk of request) body += String(chunk)
+      requests.push({ path: request.url!, auth: request.headers.authorization, body, method: request.method })
+      response.statusCode = request.url?.endsWith('/fail') ? 403 : 200
+      response.end(`${token} result`)
+    })
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    try {
+      const { port } = server.address() as { port: number }
+      await writeEnvironment(testDeployment({ stateDir: dir, provider: 'gitea', repository: 'team/demo',
+        gitea: { baseUrl: `http://127.0.0.1:${port}/forge`, token, login: 'bot', noreply: 'bot@example.com' } }), [])
+      const script = readFileSync(join(workerBin(dir), 'gitea-api'), 'utf8')
+      const [invocation, program] = script.split(" <<'DSH_GITEA_REQUEST'\n")
+      expect(invocation).toContain(' - "$@"')
+      expect(invocation).not.toContain(token)
+      const source = program!.slice(0, program!.lastIndexOf('\nDSH_GITEA_REQUEST'))
+      const call = (endpoint: string) => {
+        const request = exec(process.execPath, ['-', 'POST', endpoint, '{"title":"test"}'])
+        request.child.stdin?.end('console.log(JSON.stringify(process.argv));\n' + source)
+        return request
+      }
+      const success = await call('repos/team/demo/issues')
+      expect(success.stdout).not.toContain(token)
+      expect(success.stdout).toContain('[redacted] result')
+      expect(JSON.parse(success.stdout.split('\n')[0]!)).toEqual([process.execPath, '-', 'POST', 'repos/team/demo/issues', '{"title":"test"}'])
+      expect(requests[0]).toEqual({ path: '/forge/api/v1/repos/team/demo/issues', auth: `token ${token}`, method: 'POST', body: '{"title":"test"}' })
+      await expect(call('fail')).rejects.toMatchObject({ stderr: 'Gitea API 403: [redacted] result\n' })
+      for (const endpoint of ['https://elsewhere.test/user', '../user', '%2e%2e/user']) {
+        await expect(call(endpoint)).rejects.toMatchObject({ stderr: 'Expected a relative Gitea API endpoint\n' })
+      }
+      expect(requests).toHaveLength(2)
+    } finally { await new Promise<void>(resolve => server.close(() => resolve())) }
+  })
+
+  it('preserves a Gitea deployment path prefix when rewriting SSH remotes', async () => {
+    const deployment = testDeployment({
+      stateDir: dir,
+      provider: 'gitea',
+      repository: 'team/demo',
+      gitea: { baseUrl: 'https://git.example.com/gitea', token: 'tok', login: 'bot', noreply: 'bot@example.com' },
+    })
+    await writeEnvironment(deployment, [])
+    const env = workerEnv({ PATH: process.env.PATH, ...agentVariables(dir) })
+    await exec('git', ['init', '-q', 'repo'], { cwd: dir, env })
+    await exec('git', ['-C', 'repo', 'remote', 'add', 'origin', 'git@git.example.com:team/demo.git'], { cwd: dir, env })
+    expect((await exec('git', ['-C', 'repo', 'remote', 'get-url', 'origin'], { cwd: dir, env })).stdout.trim())
+      .toBe('https://git.example.com/gitea/team/demo.git')
+  })
+
   it('ignores the operator\'s global and system git configuration, also after DSH drops credential-shaped variables', async () => {
     const home = join(dir, 'home'); mkdirSync(home)
     // Operator configuration that rewrites HTTPS to SSH, enables commit signing, and sets a credential helper.
@@ -158,6 +231,65 @@ describe('ticket directory check', () => {
     const error = await runAsWorker(subprocess(join(dir, 'global')), failing, dir, signal).catch((e: unknown) => e)
     expect(error).toBeInstanceOf(CliError)
     expect(error).toMatchObject({ message: 'nope', exitCode: 3 })
+  })
+  it.skipIf(process.platform === 'win32')('enforces configured baseBranch on gh pr create', async () => {
+    const fakeGh = join(dir, 'fake-gh.sh')
+    writeFileSync(fakeGh, '#!/bin/sh\nprintf "%s\\n" "$*"\n')
+    chmodSync(fakeGh, 0o755)
+    await writeEnvironment(testDeployment({
+      stateDir: dir,
+      provider: 'github',
+      baseBranch: 'dev',
+      github: { cli: fakeGh, login: 'bot', noreply: 'bot@users.noreply.github.com' },
+    }), [])
+    const gh = join(workerBin(dir), 'gh')
+    const ghEnv = workerEnv({ PATH: process.env.PATH, ...agentVariables(dir) })
+    expect((await exec('sh', [gh, 'pr', 'create', '--title', 'feat'], { env: ghEnv })).stdout.trim())
+      .toBe('pr create --title feat --base dev')
+    expect((await exec('sh', [gh, 'pr', 'create', '-B', 'dev', '--title', 'feat'], { env: ghEnv })).stdout.trim())
+      .toBe('pr create -B dev --title feat')
+    expect((await exec('sh', [gh, 'issue', 'list'], { env: ghEnv })).stdout.trim())
+      .toBe('issue list')
+    await expect(exec('sh', [gh, 'pr', 'create', '--base', 'main', '--title', 'feat'], { env: ghEnv }))
+      .rejects.toMatchObject({ stderr: expect.stringContaining('does not match configured base branch "dev"') })
+  })
+
+  it('enforces configured baseBranch on gitea-api pull requests', async () => {
+
+    const requests: { path: string; body: string }[] = []
+    const server = createServer(async (request, response) => {
+      let body = ''
+      for await (const chunk of request) body += String(chunk)
+      requests.push({ path: request.url!, body })
+      response.statusCode = 201
+      response.end('{"number":1}')
+    })
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    try {
+      const { port } = server.address() as { port: number }
+      await writeEnvironment(testDeployment({
+        stateDir: dir,
+        provider: 'gitea',
+        repository: 'team/demo',
+        baseBranch: 'dev',
+        gitea: { baseUrl: `http://127.0.0.1:${port}/forge`, token: 'tok', login: 'bot', noreply: 'bot@example.com' },
+      }), [])
+      const script = readFileSync(join(workerBin(dir), 'gitea-api'), 'utf8')
+      const [, program] = script.split(" <<'DSH_GITEA_REQUEST'\n")
+      const source = program!.slice(0, program!.lastIndexOf('\nDSH_GITEA_REQUEST'))
+      const call = (body: string) => {
+        const request = exec(process.execPath, ['-', 'POST', 'repos/team/demo/pulls', body])
+        request.child.stdin?.end(source)
+        return request
+      }
+      await call('{"title":"feat","head":"feature/a"}')
+      expect(JSON.parse(requests[0]!.body)).toEqual({ title: 'feat', head: 'feature/a', base: 'dev' })
+      await call('{"title":"feat","head":"feature/b","base":"dev"}')
+      expect(JSON.parse(requests[1]!.body)).toEqual({ title: 'feat', head: 'feature/b', base: 'dev' })
+      await expect(call('{"title":"feat","head":"feature/c","base":"main"}'))
+        .rejects.toMatchObject({ stderr: expect.stringContaining('does not match configured base branch "dev"') })
+      expect(requests).toHaveLength(2)
+    } finally { await new Promise<void>(resolve => server.close(() => resolve())) }
   })
 })
 

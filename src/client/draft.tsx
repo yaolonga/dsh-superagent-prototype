@@ -131,19 +131,27 @@ export interface DraftOptions<V> {
   revision: number | undefined
   save: (value: V, revision: number, base: V) => Promise<{ revision: number; restarting?: boolean }>
   reload: () => Promise<unknown>
+  /** Removes write-only values from restored and persisted browser drafts; in-memory edits stay intact. */
+  persist?: (value: V) => V
 }
 /** Manage a settings draft, persisting unsaved edits in `sessionStorage` and rebasing them when newer server revisions arrive. */
-export function useDraft<V, M = undefined>({ key, saved, revision, save, reload }: DraftOptions<V>) {
+export function useDraft<V, M = undefined>({ key, saved, revision, save, reload, persist }: DraftOptions<V>) {
   const { restart } = usePanel()
   const [state, dispatch] = useReducer(draftReducer<V, M>, undefined, () => {
-    const stored = read<V, M>(key)
+    const restored = read<V, M>(key)
+    const stored = restored && persist ? { ...restored, base: persist(restored.base), value: persist(restored.value) } : restored
     const initial: DraftState<V, M> = stored ? { phase: 'editing', draft: stored, notice: { kind: 'restored' } } : { phase: 'clean' }
     return revision === undefined ? initial : draftReducer(initial, { type: 'revisionArrived', saved, revision })
   })
   if (state.phase !== 'saving' && revision !== undefined && revision !== state.seen) dispatch({ type: 'revisionArrived', saved, revision })
   useEffect(() => {
     if (!key) return
-    try { if (state.draft) sessionStorage.setItem(key, JSON.stringify(state.draft)); else sessionStorage.removeItem(key) }
+    try {
+      if (state.draft) {
+        const stored = persist ? { ...state.draft, base: persist(state.draft.base), value: persist(state.draft.value) } : state.draft
+        sessionStorage.setItem(key, JSON.stringify(stored))
+      } else sessionStorage.removeItem(key)
+    }
     catch (failure) { dispatch({ type: 'refused', notice: { kind: 'unstored', error: errorText(failure) } }) }
   }, [key, state.draft])
   const failed = (failure: unknown) => dispatch({ type: 'refused', notice: { kind: 'failed', error: errorText(failure) } })

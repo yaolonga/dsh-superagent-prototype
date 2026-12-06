@@ -4,6 +4,7 @@ import { TICKET_STATES } from '../src/app/cards.ts'
 import { builtInBase, builtInParts, defaultPrompts } from '../src/app/prompts.ts'
 import { UserError } from '../src/core/index.ts'
 import { KV } from '../src/kv.ts'
+import { repoThreadId } from '../src/sources/repo/github/trigger.ts'
 import { RESOURCES } from '../src/app/resources.ts'
 import { CliError, Commands } from '../src/infra/commands.ts'
 import { IM_WORDS, NOTE_WORDS } from '../src/infra/text.ts'
@@ -38,7 +39,8 @@ it('reads the lists, a ticket, a decision, the settings, the prompts and the mod
   expect(JSON.stringify(settings)).not.toContain('ou_alice')
   for (const block of ['policy', 'eval', 'executor', 'pause', 'source:github']) {
     const page = await read(`settings/${block}`) as { text: string }
-    expect(JSON.parse(page.text)).toEqual({ block, revision: h.runtime.store.blockRevision(block as 'policy'), value: h.runtime.settings.block(block).value })
+    expect(JSON.parse(page.text)).toEqual({ block, revision: h.runtime.store.blockRevision(block as 'policy'),
+      value: h.runtime.settings.block(block).value, ...block === 'source:github' ? { secrets: { token: false } } : {} })
   }
   expect(JSON.parse((await read('settings/policy') as { text: string }).text).value.sources.feishu.allowed).toEqual([{ id: 'ou_alice', name: 'Alice' }])
   await expect(read('settings/source:retired')).rejects.toThrow('Unknown settings block')
@@ -393,7 +395,8 @@ it('shows a candidate with its thread\'s tickets open first, the tickets it reac
   expect(followup).toMatchObject({ tickets_total: 2, delivered_to: [a.id], thread: `feishu:${CHAT}:om_1` })
   expect(String(followup.next_action).length).toBeLessThanOrEqual(100)
   // A message elsewhere that names a pull request reads the tickets that follow it.
-  const thread = { key: 'github:123', ref: { source: 'github', id: '123' }, createdAt: '', subscriptions: [a.id], correlated: [], pending: [], meta: {} }
+  const threadId = repoThreadId(123, { provider: 'github', repository: 'acme/widgets' })
+  const thread = { key: `github:${threadId}`, ref: { source: 'github', id: threadId }, createdAt: '', subscriptions: [a.id], correlated: [], pending: [], meta: {} }
   h.runtime.store.threads.save(thread)
   h.runtime.receive(feishu('4', '@bot 看看 #123 的进展')); await h.runtime.idle()
   expect(relaysOf('candidate').at(-1)).toMatchObject({ related_tickets: [], tickets_total: 0, referenced_tickets: [{ ticket_id: a.id }] })
@@ -415,6 +418,64 @@ it('relays a worker\'s report with its ticket card and the start of its summary,
   expect(report.ticket).not.toHaveProperty('preview')
   // The end of the ticket, which the ready report brought, comes with its card.
   expect(notices().at(-1)).toMatchObject({ ticket_ended: { ticket_id: ticket.id, state: 'completed' } })
+})
+
+it('自动携带有限选项并逐项发送多个独立待确认问题，开放问题保持文本', async () => {
+  const { ticket, sessionId } = await h.acceptedTicket(feishu('card-options', '@bot 准备发布'))
+  await h.runTool(sessionId, 'orchestrator_report', { state: 'progress', summary: '发布前有两个独立问题。', human_actions: [
+    { key: 'release', question: '确认发布 acme/widgets v1.2.3，提交 abc123？', options: [{ id: 'yes', label: '确认发布' }, { id: 'no', label: '暂缓' }] },
+    { key: 'notes', question: '发布说明中还需要补充什么？' },
+  ] })
+  await h.runtime.idle()
+  const current = h.runtime.store.tickets.get(ticket.id)!
+  expect(current.attentions).toHaveLength(2)
+  expect(relaysOf('worker_attention').at(-1)).toMatchObject({ ticket: { attentions: [
+    { id: current.attentions![0]!.id, options: [{ id: 'yes', label: '确认发布' }, { id: 'no', label: '暂缓' }] },
+    { id: current.attentions![1]!.id, question: '发布说明中还需要补充什么？' },
+  ] } })
+  const replies = []
+  for (const attention of current.attentions!) {
+    const reply = h.runtime.engine.reply({ purpose: 'attention', ticketId: ticket.id, attentionId: attention.id,
+      question: attention.question, text: attention.question })
+    replies.push(h.runtime.store.receipts.get(reply.id)!)
+  }
+  expect(replies[0]?.interaction).toMatchObject({ attentionId: current.attentions![0]!.id,
+    options: [{ id: 'yes', label: '确认发布' }, { id: 'no', label: '暂缓' }] })
+  expect(replies[1]).not.toHaveProperty('interaction')
+  expect(current.attentions![0]!.id).not.toBe(current.attentions![1]!.id)
+})
+
+it('读取PR期间重试了工单后，旧attempt的迟到报告不能改写新待确认问题', async () => {
+  const { ticket, sessionId } = await h.acceptedTicket(feishu('late-choice', '@bot 准备发布'))
+  const original = h.runtime.store.tickets.get(ticket.id)!.assignments.at(-1)!.id
+  h.runtime.engine.report(ticket.id, { state: 'blocked', summary: '等待用户' })
+  const entered = Promise.withResolvers<void>(), result = Promise.withResolvers<Record<string, unknown>>()
+  vi.mocked(Commands.prototype.gh).mockImplementationOnce(async () => {
+    entered.resolve()
+    return await result.promise as never
+  })
+  const reporting = h.runTool(sessionId, 'orchestrator_report', { state: 'progress', summary: '迟到的旧问题', pr_number: 77,
+    human_actions: [{ key: 'release', question: '旧版本可以发布吗？', options: [{ id: 'yes', label: '确认' }] }] })
+  const rejected = expect(reporting).rejects.toThrow(new UserError('assignmentEnded'))
+  await entered.promise
+  h.runtime.engine.retryTicket(ticket.id)
+  const fresh = h.runtime.engine.report(ticket.id, { state: 'progress', summary: '新attempt待确认',
+    questions: [{ key: 'release', question: '确认新版本及提交 def456？', options: [{ id: 'yes', label: '确认新版本' }] }] })
+  expect(fresh.assignments.at(-1)!.id).not.toBe(original)
+  result.resolve({ state: 'closed', html_url: 'https://github.com/acme/widgets/pull/77', user: { login: 'agent-bot' },
+    head: { sha: 'old123', ref: 'agent/fix-regression', repo: { full_name: 'acme/widgets' } } })
+  await rejected
+  expect(h.runtime.store.tickets.get(ticket.id)!.attentions).toEqual(fresh.attentions)
+  expect(h.runtime.store.tickets.get(ticket.id)!.follows).toEqual(fresh.follows)
+})
+
+it('重试后复用同一Worker会话的报告工具仍能提出当前attempt的问题', async () => {
+  const { ticket, sessionId } = await h.acceptedTicket(feishu('reuse-worker', '@bot 准备发布'))
+  await h.runTool(sessionId, 'orchestrator_report', { state: 'blocked', summary: '等待重试' })
+  const retried = h.runtime.engine.retryTicket(ticket.id)
+  const response = await h.runTool(sessionId, 'orchestrator_report', { state: 'progress', summary: '新attempt需要确认',
+    human_action: '确认当前提交 def456 的发布？', human_action_options: [{ id: 'confirm', label: '确认' }, { id: 'cancel', label: '取消' }] })
+  expect(response).toMatchObject({ reported: true, attention: { question: '确认当前提交 def456 的发布？', assignmentId: retried.assignments.at(-1)!.id } })
 })
 
 it('tells the main Session of the settings, prompts, requeues and unsubscriptions others made, never of its own', async () => {

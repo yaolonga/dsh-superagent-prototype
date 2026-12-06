@@ -5,11 +5,13 @@ import type { MessageId } from '@deepseek-ai/dsh-llm'
 import { scopeParentOf } from '@deepseek-ai/dsh-scope'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import { dirname } from 'node:path'
+import path from 'node:path'
 import { z } from 'zod'
 import { key, liveTicket, type Ticket } from '../core/index.ts'
 import { mandateInstructions, ticketOfSession } from '../executor/dsh.ts'
 import type { HealthEntry } from '../infra/health.ts'
 import { AgentDelivery, messageId } from './delivery.ts'
+import { FilePushGate, formatDevlogPriors, normalizeDevlogPath, type DevlogStore } from './devlog.ts'
 import type { Effects } from './effects.ts'
 import type { Variable } from './execution-environment.ts'
 import { RetryHealth } from './retry-health.ts'
@@ -18,31 +20,46 @@ import { bundledSkills } from './skill-files.ts'
 import { SKILL_PREFIX, type PromptVersion, type Prompts } from './prompts.ts'
 import type { Store } from './store.ts'
 import { KV } from '../kv.ts'
+import { defaultCredentialPaths, repositoryCredentialPaths, fileToolTarget, guardAllowPaths, guardDecision, type GuardRole } from './guard.ts'
 import type { RegisterTool, Tool } from './tools/tool.ts'
+import { skillEnvPendingDir, SKILL_ENV_GUIDANCE } from './tools/skill-env.ts'
 
 /** Host dependencies used by `Sessions`. */
 export interface SessionsHost {
   /** DSH Cordis context: sessions, agents, persistence, and their events. */
   readonly context: Context
-  readonly store: Pick<Store, 'tickets' | 'settings' | 'get' | 'set' | 'keys'>
+  readonly store: Pick<Store, 'tickets' | 'settings' | 'get' | 'set' | 'keys'> & { readonly devlog?: Pick<DevlogStore, 'recall'> }
   readonly prompts: Pick<Prompts, 'current' | 'version' | 'compose' | 'skills'>
   readonly effects: Pick<Effects, 'enqueue' | 'handle' | 'idle' | 'pending'>
   /** The `models` health entry, which reports managed sessions waiting on a model-budget retry. */
   readonly health: HealthEntry
   readonly masterId: string
+  readonly stateDir?: string
+  /** Skill environment manifest: protected from every tool, and the reason the prompt names skill_env and run_skill_command. */
+  readonly skillEnvFile?: string
   readonly lifetime: AbortSignal
   closing(): boolean
   /** Execution environment variables for `ticket`, rendered into its worker's system prompt. */
   environment(ticket: Ticket): Variable[]
+  /** Prevents a surviving worker or subagent from using the credentials of a different repository deployment. */
+  repositoryMatches?(ticket: Ticket): boolean
   /** Tools to register on the main Session (`ticket === undefined`) or on `ticket`'s worker Session. */
   tools(agent: Agent, ticket?: Ticket): Tool[]
+  /** Controlled skill tools shared with a ticket's subagents, without its report or orchestration tools. */
+  skillTools?(ticket?: Ticket): Tool[]
 }
 
 /**
  * What Sessions registered for an agent it decorated: the releases of its prompt section, tools and skill scope, the scope
- * its skills are registered in, and the skills of one prompt revision; for a worker's subagent, only its tool limits.
+ * its skills are registered in, and the skills of one prompt revision; a worker's subagent owns only skill tools, guidance and limits.
  */
-interface SessionBinding { disposers: (() => void)[]; scope?: Context; skills?: { revision: number; dispose: () => void }; subagent?: true }
+interface SessionBinding {
+  disposers: (() => void)[]
+  scope?: Context
+  /** Prompt revision plus enabled Source skill contents; Sources can change without a prompt save. */
+  skills?: { revision: number; fingerprint: string; dispose: () => void }
+  subagent?: true
+}
 
 /** The agent presets Executor Sessions and the main Session are created with, which the bundle's patch defines. */
 export const WORKER_PRESET = 'dsh-superagent-worker', ROUTER_PRESET = 'dsh-superagent-router'
@@ -54,36 +71,14 @@ declare module '@deepseek-ai/cordis' {
 }
 /**
  * The DSH tools an Executor Session works with: files, search, the shell and its jobs, the web, skills, its todo list and
- * subagents. It gets no other tool the profile has, whenever it was registered: none that asks or shows a person something,
+ * subagents, and the MCP tools (`mcp__*`) the profile mounted. It gets no other tool the profile has, whenever it was registered: none that asks or shows a person something,
  * changes the profile, schedules work or starts goals outside the worker slots, the pause and a person's hold, starts or
  * messages other Sessions, or edits documents.
  */
 const WORK_TOOLS = ['read', 'write', 'edit', 'read_image', 'glob', 'grep', 'bash', 'pwsh', 'job_output', 'job_list', 'job_kill', 'web_search',
   'web_fetch', 'skill', 'todo_write', 'subagent', 'list_subagent_models', 'send_message', 'list_agents', 'interrupt_agent']
-/** What the main Session is told when it would wait: what it waits for comes to it, and a waiting step holds back the next. */
-const NO_WAIT = 'Reports, follow_up notices, new candidates and a background job\'s end with its output arrive by themselves as messages; '
-  + 'end the turn instead of waiting for them.'
-/** What a main Session under `standard` is told when its command would wait the shell's default. */
-const DEFAULT_WAIT = 'This shell waits up to 60 seconds by default: pass timeoutMs of at most 30000, or run_in_background, '
-  + 'as a waiting step holds back new candidates.'
-/** `sleep` at a command position: the start, after ; & | ( { ! ` or a newline, or after a keyword or a command that runs it. */
-const SLEEP = /(?:^|[;&|({!`\n]|\b(?:do|then|else|elif|if|while|until|time|exec|nohup|command|env)\s)\s*(?:\S*\/)?sleep\b/
-/**
- * The main Session's guard: it refuses a bash command that runs sleep or asks to hold the step longer than 30 seconds, and a
- * job wait longer than 5 seconds. Under `standard`, as a main Session created before the router preset runs, the shell holds
- * a command 60 seconds and a job wait lasts 30 seconds by default, so a command needs a timeout or the background, and a
- * job wait its timeout; the router preset ends both after 5 seconds.
- */
-function noWait({ name, arguments: input }: { name: string; arguments: unknown }, routed: () => boolean): string | undefined {
-  const args = (input ?? {}) as { command?: unknown; timeoutMs?: unknown; run_in_background?: unknown; wait?: unknown; timeout_ms?: unknown }
-  if (name === 'bash') {
-    const sleeps = typeof args.command === 'string' && SLEEP.test(args.command)
-    if (sleeps || typeof args.timeoutMs === 'number' && args.timeoutMs > 30_000) return NO_WAIT
-    if (args.timeoutMs === undefined && args.run_in_background !== true && !routed()) return DEFAULT_WAIT
-  }
-  if (name === 'job_output' && args.wait === true && (typeof args.timeout_ms === 'number' ? args.timeout_ms > 5_000 : !routed())) return NO_WAIT
-  return undefined
-}
+/** Prefix of the tools `@deepseek-ai/dsh-mcp-client` registers, written `mcp__<server>__<tool>`; the host profile chooses which MCP servers exist. */
+const MCP_TOOL_PREFIX = 'mcp__'
 
 /**
  * Creates and decorates orchestrator and worker DSH `Agent` sessions with role models, system prompt sections from `Prompts`, runtime skills, and restricted tool sets.
@@ -95,10 +90,12 @@ export class Sessions {
   /** Decorated agents mapped to their registered disposers and skill scope until the agent is disposed or `Sessions.dispose()` runs. */
   private readonly bindings = new Map<Agent, SessionBinding>()
   private readonly retryHealth = new RetryHealth()
+  private readonly filePush?: FilePushGate
   private readonly ctx: Context
   /** Registers ordered `relay` and `notice` effect handlers that deliver to the main Session. */
   constructor(private readonly host: SessionsHost) {
     this.ctx = host.context
+    this.filePush = host.store.devlog ? new FilePushGate(file => host.store.devlog!.recall({ files: [file], limit: 3 })) : undefined
     this.agentDelivery = new AgentDelivery(host.context)
     // Deliver relays and notices to the main Session in the order they were queued.
     host.effects.handle('relay', ({ text }, requestId) => this.prompt(host.masterId, requestId, text, 'steer'), { ordered: true })
@@ -205,7 +202,8 @@ export class Sessions {
   /** Returns a tool registrar for `agent` that renders tool output as JSON text and attaches `output.image` as an image when present. */
   private registerTool(agent: Agent, binding: SessionBinding): RegisterTool {
     return (name, description, schema, execute) => {
-      binding.disposers.push(agent.ctx.tools.register({ name, description, parameters: z.toJSONSchema(schema),
+      // Zod attaches a non-JSON ~standard validator; DSH requires a detached JSON schema.
+      binding.disposers.push(agent.ctx.tools.register({ name, description, parameters: JSON.parse(JSON.stringify(z.toJSONSchema(schema))),
         output: { schema: { type: 'object', additionalProperties: true }, render: (_args, value) => {
           const text = { type: 'text' as const, text: JSON.stringify(value) }
           const image = value && typeof value === 'object' && 'image' in value ? (value as { image: never }).image : undefined
@@ -245,7 +243,8 @@ export class Sessions {
       const version = this.promptFor(agent, context.signal !== undefined)
       const current = ticket && host.store.tickets.get(ticket.id)
       const composed = host.prompts.compose(version.config, master ? 'orchestrator' : 'worker', current ? host.environment(current) : undefined)
-      return `[dsh-superagent prompt revision ${version.revision}]\n${composed}\n${current ? mandateInstructions(current.mandate) : ''}`
+      // Keep Policy last in the orchestrator's composed prompt; skill guidance belongs before it.
+      return `[dsh-superagent prompt revision ${version.revision}]\n${host.skillEnvFile ? `${SKILL_ENV_GUIDANCE}\n` : ''}${composed}\n${current ? mandateInstructions(current.mandate) : ''}`
     }, ...(master ? { complete: true } : {}) }))
     // A recreated skill scope (e.g. after the skills service restarts) starts empty, so reset `binding.skills` before rebinding.
     const skillScope = agent.ctx.inject(['skills'], scope => {
@@ -258,14 +257,48 @@ export class Sessions {
     // Bail out if the agent was disposed while awaiting the skill scope.
     if (this.bindings.get(agent) !== binding) return
     const register = this.registerTool(agent, binding)
-    for (const tool of host.tools(agent, ticket)) register(tool.name, tool.description, tool.schema, tool.execute)
+    for (const tool of [...host.tools(agent, ticket), ...(host.skillTools?.(ticket) ?? [])]) {
+      register(tool.name, tool.description, tool.schema, tool.execute)
+    }
     if (master) {
       binding.disposers.push(agent.ctx.tools.restrict({ allow: ['skill', 'bash', 'read', 'read_image', 'job_output', 'job_list', 'job_kill'] }),
-        agent.ctx.tools.guard(execution => noWait(execution, () => this.routed(agent))))
+        agent.ctx.tools.guard(execution => this.guardCall(agent, 'orchestrator', undefined, execution)))
     } else {
       // An Executor Session keeps the profile's work tools it has, which DSH requires to be known; its own tools are not masked.
       binding.disposers.push(...this.workOnly(agent, ticket!.id))
     }
+  }
+  private guardCall(agent: Agent, role: GuardRole, ticket: Ticket | undefined, execution?: { name?: string; arguments?: unknown }): string | undefined {
+    if (!execution?.name) return undefined
+    const settings = this.host.store.settings()
+    const stateDir = this.host.stateDir
+    const cwd = ticket?.execution?.directory ?? stateDir
+    const skillEnvFile = this.host.skillEnvFile ?? (stateDir ? path.join(stateDir, 'credentials', 'skill-env.json') : undefined)
+    const skillCredentialPaths = skillEnvFile ? [skillEnvFile, skillEnvPendingDir(skillEnvFile)] : []
+    const denied = guardDecision({
+      name: execution.name,
+      arguments: execution.arguments,
+      role,
+      cwd,
+    }, {
+      protectedPaths: [...stateDir ? [stateDir] : [], ...skillCredentialPaths],
+      allowPaths: stateDir ? guardAllowPaths(settings, stateDir) : [],
+      credentialPaths: [...defaultCredentialPaths(), ...(stateDir ? repositoryCredentialPaths(stateDir) : []), ...skillCredentialPaths],
+      blockedCommands: settings.executor.blockedCommands,
+      routed: role === 'orchestrator' ? this.routed(agent) : undefined,
+    })
+    if (denied) return denied
+    if (role === 'worker' && this.filePush) {
+      const target = fileToolTarget({ name: execution.name, arguments: execution.arguments, role, cwd }, process.env, path)
+      if (target) {
+        const rel = normalizeDevlogPath(target, ticket?.execution?.directory)
+        const push = this.filePush.decide(agent.id, [rel])
+        if (push) {
+          return `Devlog recall for ${push.files.join(', ')}: review these past notes before editing, then repeat the tool call to proceed:\n${formatDevlogPriors(push.priors)}`
+        }
+      }
+    }
+    return undefined
   }
   /**
    * Whether a Session runs the router preset: as DSH's preset registry last selected it, read through the session projection
@@ -283,16 +316,21 @@ export class Sessions {
   /**
    * An Executor Session's tools: only the profile's work tools, which DSH requires to be known, and none once its ticket
    * ended. A failed or blocked worker keeps its tools, so a person may continue it in its Session; only automated input waits
-   * (see the executor). Read inherited tools through the parent scope, which includes the preset's tools. The global view
+   * (see the executor), plus the `mcp__*` tools the profile mounted. Read inherited tools through the parent scope, which includes the preset's tools. The global view
    * misses preset tools; the agent's own view also includes local tools such as subagent, which restrict refuses to name.
    */
   private workOnly(agent: Agent, ticketId: string): (() => void)[] {
     const store = this.host.store
     const parent = scopeParentOf(agent)
-    const allow = WORK_TOOLS.filter(name => agent.ctx.tools.get(name, parent))
-    return [agent.ctx.tools.restrict({ allow }), agent.ctx.tools.guard(() => {
+    // MCP tools are mounted per profile, so they are found among the tools this scope inherits rather than listed here; only
+    // names the parent scope resolves are passed on, since `restrict` refuses a name it does not know.
+    const mcp = agent.ctx.tools.schemas(parent).map(schema => schema.name).filter(name => name.startsWith(MCP_TOOL_PREFIX) && agent.ctx.tools.get(name, parent))
+    const allow = [...new Set([...WORK_TOOLS.filter(name => agent.ctx.tools.get(name, parent)), ...mcp])]
+    return [agent.ctx.tools.restrict({ allow }), agent.ctx.tools.guard(execution => {
       const current = store.tickets.get(ticketId)
-      return !current || !liveTicket(current) ? 'Ticket ended; new work needs a new authorized ticket' : undefined
+      if (!current || !liveTicket(current)) return 'Ticket ended; new work needs a new authorized ticket'
+      if (this.host.repositoryMatches?.(current) === false) return 'Ticket repository is unknown or differs from this Profile; resume it in its original Profile or create a new ticket'
+      return this.guardCall(agent, 'worker', current, execution)
     })]
   }
   /**
@@ -307,23 +345,34 @@ export class Sessions {
       parent = this.ctx.agents.get(parent)?.session.header.parentSession
     }
     const ticketId = parent === undefined ? undefined : ticketOfSession(parent)
-    if (ticketId === undefined || !this.host.store.tickets.get(ticketId)) return
-    this.bindings.set(agent, { disposers: this.workOnly(agent, ticketId), subagent: true })
+    const ticket = ticketId === undefined ? undefined : this.host.store.tickets.get(ticketId)
+    if (!ticket) return
+    // DSH joins children to the parent's preset, not to the parent's own tool scope.
+    // Register only the controlled skill tools locally and retain the owning Ticket's guards.
+    const binding: SessionBinding = { disposers: this.workOnly(agent, ticket.id), subagent: true }
+    this.bindings.set(agent, binding)
+    const register = this.registerTool(agent, binding)
+    for (const tool of this.host.skillTools?.(ticket) ?? []) register(tool.name, tool.description, tool.schema, tool.execute)
+    if (this.host.skillEnvFile) binding.disposers.push(agent.ctx.systemPrompt.section({
+      name: 'dsh-superagent-skill-environment', order: 9998, interpolate: false, text: SKILL_ENV_GUIDANCE,
+    }))
   }
   /** Register the skills of a prompt version in the agent's skill scope, in place of an earlier version's. */
   private bindSkills(binding: SessionBinding, version: PromptVersion): void {
     const { scope, skills: previous } = binding
-    if (!scope || previous?.revision === version.revision) return
+    if (!scope) return
+    const entries = this.host.prompts.skills(version.config)
+    const fingerprint = JSON.stringify(entries)
+    if (previous?.revision === version.revision && previous.fingerprint === fingerprint) return
     previous?.dispose()
     const disposers: (() => void)[] = []
-    for (const [name, content] of this.host.prompts.skills(version.config)) {
-      const bundled = name === 'feishu' || name === 'github' ? bundledSkills[name] : undefined
-      const body = version.config.skills[name] ?? ''
-      const description = bundled?.description ?? (body.replace(/\s+/g, ' ').slice(0, 120) || 'Custom dsh-superagent operational skill.')
+    for (const [name, content] of entries) {
+      const bundled = Object.hasOwn(bundledSkills, name) ? bundledSkills[name as keyof typeof bundledSkills] : undefined
+      const description = bundled?.description ?? (content.replace(/\s+/g, ' ').slice(0, 120) || 'Custom dsh-superagent operational skill.')
       disposers.push(scope.skills.register({ name: `${SKILL_PREFIX}${name}`, description, content, source: 'runtime',
         ...(bundled ? { resourceBase: { kind: 'directory' as const, path: dirname(bundled.path) } } : {}) }))
     }
-    binding.skills = { revision: version.revision, dispose: () => { disposers.forEach(dispose => dispose()) } }
+    binding.skills = { revision: version.revision, fingerprint, dispose: () => { disposers.forEach(dispose => dispose()) } }
   }
   /** Return the current prompt version, updating the agent's skills and recording the revision in Store when bound to a model request. */
   private promptFor(agent: Agent, bind: boolean): PromptVersion {

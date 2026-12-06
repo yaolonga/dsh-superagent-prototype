@@ -8,6 +8,7 @@ import type { AssessmentOutcome } from './ports.ts'
 import { EnginePart, type EngineOptions } from './part.ts'
 import type { Replies } from './replies.ts'
 import { canRetry } from './stage.ts'
+import { pendingAttentions, setAttentions } from './interaction/pending.ts'
 
 const sameChannel = (a: ChannelRef, b: ChannelRef): boolean => JSON.stringify(a) === JSON.stringify(b)
 /** Whether an Input is a message no person wrote, such as CI's, a bot's, or the main Session's note. */
@@ -41,7 +42,8 @@ export class Tickets extends EnginePart {
     const primary = this.repo.triggers.get(evaluation.primary ?? triggerIds.at(-1)!)
     const origin = { triggerId: primary?.id ?? triggerIds[0]!, triggerIds }
     let ticket: Ticket = { id, title: outcome.title, decisionId, mandate, channels: [], assignments: [], inputs: [], undelivered: [],
-      createdAt: at, updatedAt: at, origin }
+      createdAt: at, updatedAt: at, origin,
+      ...(outcome.acceptanceCriteria?.length ? { acceptanceCriteria: outcome.acceptanceCriteria } : {}) }
     for (const triggerId of triggerIds) {
       const channel = this.repo.triggers.get(triggerId)?.channel
       if (channel && !ticket.channels.some(item => sameChannel(item, channel))) ticket.channels.push(channel)
@@ -353,7 +355,9 @@ export class Tickets extends EnginePart {
       && (!readBefore(input, until) || ticket.undelivered.includes(input.id)) ? [input.id] : []))
     // An end dated earlier, such as a PR's merge, does not move the ticket's last change back.
     ticket.ended = { at, by, outcome, ...why }; ticket.undelivered = []; ticket.updatedAt = this.now()
-    delete ticket.attention; delete ticket.delivery
+    for (const attention of pendingAttentions(ticket)) this.replies.withdrawAttention(attention.id)
+    setAttentions(ticket, [])
+    delete ticket.delivery
     // The Assignments the end stops end with it; the ticket's end says why.
     for (const assignment of stopping) { assignment.state = 'ended'; assignment.endedAt = at }
     this.repo.tickets.save(ticket)
@@ -379,6 +383,8 @@ export class Tickets extends EnginePart {
   }
   /** Add a pending Assignment; a failed delivery to the one before it no longer concerns the ticket. */
   private newAssignment(ticket: Ticket): Assignment {
+    for (const attention of pendingAttentions(ticket)) this.replies.withdrawAttention(attention.id)
+    setAttentions(ticket, [])
     const assignment: Assignment = { id: key('assignment', ticket.id, String(ticket.assignments.length)), state: 'pending', createdAt: this.now() }
     ticket.assignments.push(assignment)
     delete ticket.delivery
@@ -397,6 +403,34 @@ export class Tickets extends EnginePart {
     if (!liveTicket(ticket)) throw new UserError('ticketEnded')
     const at = this.now()
     this.addInput(ticket, { id: key('input', ticketId, 'note', at, text), kind: 'note', text, at })
+    return this.require(ticketId)
+  }
+  /**
+   * Records an orchestrator review gate decision on an open ticket whose latest report is `ready`.
+   * Approving completes a ticket with no open followed threads; rejecting sends feedback to the worker for rework.
+   */
+  review(ticketId: string, decision: 'approve' | 'reject', note?: string): Ticket {
+    const ticket = this.require(ticketId)
+    if (!liveTicket(ticket)) throw new UserError('ticketEnded')
+    if (latestReport(ticket)?.state !== 'ready') throw new UserError('notReadyForReview')
+    const at = this.now()
+    const trimmed = note?.trim()
+    if (decision === 'reject') {
+      if (!trimmed) throw new UserError('reviewNoteRequired')
+      ticket.review = { state: 'rejected', at, note: trimmed }
+      this.addInput(ticket, {
+        id: key('input', ticketId, 'review-reject', at, trimmed),
+        kind: 'text',
+        text: `Orchestrator review rejected this ready report. Address the following and report ready again:\n${trimmed}`,
+        at,
+      })
+      return this.require(ticketId)
+    }
+    ticket.review = { state: 'approved', at, ...(trimmed ? { note: trimmed } : {}) }
+    ticket.updatedAt = at
+    this.repo.tickets.save(ticket)
+    const outcome = !ticket.follows?.length ? 'completed' : this.followsDone(ticket)?.outcome
+    if (outcome) this.end(ticketId, 'executor', outcome, at)
     return this.require(ticketId)
   }
   /**

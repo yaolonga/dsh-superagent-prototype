@@ -5,20 +5,20 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { Store } from '../src/app/store.ts'
 import { SettingsSchema } from '../src/policy.ts'
 import { SourceRegistry } from '../src/sources/registry.ts'
-import { feishuKind } from '../src/sources/feishu.ts'
-import { githubKind } from '../src/sources/github.ts'
+import { feishuKind } from '../src/sources/feishu/index.ts'
+import { githubKind } from '../src/sources/repo/index.ts'
 import { snapshot, threadSummary, ticketSummary, triggerView } from '../src/app/views/records.ts'
-import { basisFacts, ticketDetail } from '../src/app/views/tickets.ts'
+import { basisFacts, ticketDetail, ticketList } from '../src/app/views/tickets.ts'
 import { threadDetail } from '../src/app/views/threads.ts'
 import { droppedReplies, sourcesStatus } from '../src/app/views/sources.ts'
 import { overview } from '../src/app/views/overview.ts'
 import { markdown, plain } from '../src/app/views/text.ts'
 import { policyHistory } from '../src/app/settings-history.ts'
 import { KV } from '../src/kv.ts'
-import { feishuLink } from '../src/sources/feishu-channel.ts'
-import { feishuChannel, feishuTriggerId } from '../src/sources/feishu-trigger.ts'
-import { githubLink } from '../src/sources/github-channel.ts'
-import { githubChannel } from '../src/sources/github-trigger.ts'
+import { feishuLink } from '../src/sources/feishu/channel.ts'
+import { feishuChannel, feishuTriggerId } from '../src/sources/feishu/trigger.ts'
+import { githubLink } from '../src/sources/repo/github/channel.ts'
+import { githubChannel } from '../src/sources/repo/github/trigger.ts'
 import { followupOwners, type ChannelRef } from '../src/core/index.ts'
 
 let directory: string
@@ -131,6 +131,57 @@ it('follows the Ticket\'s stage: a blocked Ticket a person answered since is wor
   expect(answered).toMatchObject({ stage: 'working', actions: { retry: false } })
   expect(answered).not.toHaveProperty('note')
   expect(ticketDetail(host, 't1')!.assignments[0]).not.toHaveProperty('turnEndedAt')
+})
+
+it('projects all questions, their options and their own source links without inventing links for missing explicit origins', () => {
+  const host = views()
+  live('t1')
+  const feishuId = feishuTriggerId('om_question')
+  const feishu = feishuChannel('oc_questions', 'om_question')
+  const githubUrl = 'https://github.com/acme/widgets/issues/42#issuecomment-7'
+  const github = githubChannel(42, githubUrl)
+  store.triggers.save({ ...message('e0', { source: 'github', id: 'alice' }), channel: github })
+  store.triggers.save({ ...message(feishuId, { source: 'feishu', id: 'ou_alice' }), channel: feishu,
+    url: 'https://example.test/feishu/question' })
+  store.triggers.save({ ...message('repo-question', { source: 'github', id: 'alice' }), channel: github })
+  store.triggers.save(message('no-channel', { source: 'feishu', id: 'ou_alice' }))
+  const attentions = [
+    { id: 'legacy', question: '**First** <b>question</b>', at },
+    { id: 'feishu', key: 'color', question: 'Choose &lt;i&gt;color&lt;/i&gt;', triggerId: feishuId,
+      options: [{ id: 'red', label: '红色' }, { id: 'blue', label: '蓝色' }], at },
+    { id: 'repo', question: 'Repository choice?', triggerId: 'repo-question', at },
+    { id: 'missing', question: 'Missing origin?', triggerId: 'gone', at },
+    { id: 'no-channel', question: 'No reply channel?', triggerId: 'no-channel', at },
+  ]
+  store.tickets.save({ ...store.tickets.get('t1')!, channels: [feishu, github], attention: attentions[0], attentions })
+  const summary = ticketSummary(store.tickets.get('t1')!)
+  expect(summary).toMatchObject({ attentionCount: 5, attention: { id: 'legacy', question: '**First** question' },
+    note: { text: 'First question', error: false } })
+  expect(summary.attentions.map(question => question.question)).toEqual(['**First** question', 'Choose color',
+    'Repository choice?', 'Missing origin?', 'No reply channel?'])
+  expect(summary.attentions[1]).toMatchObject({ key: 'color', triggerId: feishuId, options: attentions[1]!.options, at })
+  const detail = ticketDetail(host, 't1')!
+  expect(detail.attentionCount).toBe(5)
+  expect(detail.attentions.map(question => question.reply && [question.reply.source, question.reply.url])).toEqual([
+    ['github', githubUrl], ['feishu', 'https://example.test/feishu/question'], ['github', githubUrl], undefined, undefined,
+  ])
+  expect(detail.attention).toEqual(detail.attentions[0])
+  expect(ticketList(host, 'person', 0, 20).items[0]).toMatchObject({ attentionCount: 5, reply: { source: 'github', url: githubUrl } })
+  const missing = attentions[3]!
+  store.tickets.save({ ...store.tickets.get('t1')!, attention: missing, attentions: [missing] })
+  expect(ticketDetail(host, 't1')!.attention?.reply).toBeUndefined()
+  expect(ticketList(host, 'person', 0, 20).items[0]!.reply).toBeUndefined()
+})
+
+it('normalizes an old single question and falls back to the ticket channel only without a question origin', () => {
+  const host = views()
+  live('t1')
+  const old = { id: 'old', question: '**Old** <em>question</em>' }
+  store.tickets.save({ ...store.tickets.get('t1')!, attention: old, channels: [feishuChannel('oc_old', 'om_old')] })
+  const detail = ticketDetail(host, 't1')!
+  expect(detail).toMatchObject({ attentionCount: 1, attention: { id: 'old', question: '**Old** question' } })
+  expect(detail.attentions).toEqual([detail.attention])
+  expect(detail.attention?.reply).toMatchObject({ source: 'feishu', url: 'https://applink.feishu.cn/client/chat/open?openChatId=oc_old' })
 })
 
 it('does not show a follow-up that reached a ticket as waiting for an Eval, though an older version queued it', () => {

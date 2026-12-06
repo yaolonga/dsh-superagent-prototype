@@ -8,6 +8,7 @@ import { realpathSync } from 'node:fs'
 import { delimiter, join, resolve } from 'node:path'
 import type { SubprocessOutputReader, SubprocessRuntime } from '@deepseek-ai/dsh-subprocess'
 import type { Deployment } from '../deployment.ts'
+import { resolveBaseBranch } from './base-branch.ts'
 import { SetupError } from '../setup.ts'
 import { CliError } from './commands.ts'
 
@@ -76,8 +77,11 @@ async function own(file: string, text: string, mode = 0o644): Promise<void> {
  * Atomically writes worker CLI shims and the isolated git configuration file into the state directory, refusing to overwrite foreign files.
  * Each shim strips the shim directory from PATH before exec so wrapper scripts resolving `gh` or `lark-cli` by name reach the real binary.
  */
-export async function writeEnvironment(deployment: Pick<Deployment, 'stateDir' | 'repository' | 'github' | 'feishu'>, blockedCommands: readonly string[]): Promise<void> {
-  const { stateDir, repository, github, feishu } = deployment
+export async function writeEnvironment(
+  deployment: Pick<Deployment, 'stateDir' | 'repository' | 'github' | 'gitea' | 'feishu' | 'provider' | 'baseBranch'>,
+  blockedCommands: readonly string[],
+): Promise<void> {
+  const { stateDir, github, gitea, feishu } = deployment
   const dir = workerBin(stateDir)
   await mkdir(dir, { recursive: true })
   const before = await readdir(dir)
@@ -97,19 +101,144 @@ export async function writeEnvironment(deployment: Pick<Deployment, 'stateDir' |
   ].join('\n')
   const run = (program: string): string => `${withoutShims}\nexec ${shellQuote(program)} "$@"`
   const fail = (message: string): string => `echo ${shellQuote(message)} >&2\nexit 1`
-  await shim('gh', run(github.cli))
+  const baseBranch = resolveBaseBranch(deployment.baseBranch)
+  const useGitea = deployment.provider === 'gitea' && !!gitea
+  const ghShim = (program: string): string => {
+    if (!baseBranch) return run(program)
+    return [
+      withoutShims,
+      `exec ${shellQuote(process.execPath)} - "$@" <<'DSH_GH_REQUEST'`,
+      `'use strict';`,
+      `const { spawnSync } = require('node:child_process');`,
+      `const cli = ${JSON.stringify(program)};`,
+      `const baseBranch = ${JSON.stringify(baseBranch)};`,
+      `const args = process.argv.slice(2);`,
+      `const isPrCreate = (() => {`,
+      `  const pos = [];`,
+      `  for (let i = 0; i < args.length; i++) {`,
+      `    const a = args[i];`,
+      `    if (a === '--') break;`,
+      `    if (a === '-R' || a === '--repo') { i++; continue; }`,
+      `    if (a.startsWith('-')) continue;`,
+      `    pos.push(a);`,
+      `    if (pos.length === 2) break;`,
+      `  }`,
+      `  return pos[0] === 'pr' && pos[1] === 'create';`,
+      `})();`,
+      `if (isPrCreate && !args.includes('--help') && !args.includes('-h')) {`,
+      `  let seenBase = null;`,
+      `  let missingValue = false;`,
+      `  for (let i = 0; i < args.length; i++) {`,
+      `    const a = args[i];`,
+      `    if (a === '--') break;`,
+      `    if (a === '--base' || a === '-B') {`,
+      `      if (i + 1 >= args.length) { missingValue = true; break; }`,
+      `      seenBase = args[++i];`,
+      `    } else if (a.startsWith('--base=')) {`,
+      `      seenBase = a.slice(7);`,
+      `    } else if (a.startsWith('-B') && a.length > 2) {`,
+      `      seenBase = a.slice(2);`,
+      `    }`,
+      `  }`,
+      `  if (missingValue) {`,
+      `    console.error('gh pr create requires --base ' + baseBranch);`,
+      `    process.exit(1);`,
+      `  }`,
+      `  if (seenBase !== null) {`,
+      `    if (seenBase !== baseBranch) {`,
+      `      console.error('Rejected gh pr create: --base ' + JSON.stringify(seenBase) + ' does not match configured base branch ' + JSON.stringify(baseBranch));`,
+      `      process.exit(1);`,
+      `    }`,
+      `  } else {`,
+      `    args.push('--base', baseBranch);`,
+      `  }`,
+      `}`,
+      `const result = spawnSync(cli, args, { stdio: 'inherit' });`,
+      `if (result.error) { console.error(result.error.message); process.exit(1); }`,
+      `process.exit(result.status ?? 1);`,
+      'DSH_GH_REQUEST',
+    ].join('\n')
+  }
+  await shim('gh', useGitea ? fail('gh is unavailable: this installation uses Gitea.') : ghShim(github.cli))
   await shim('lark-cli', feishu ? run(feishu.cli) : fail('lark-cli is unavailable: this installation has no Feishu bot.'))
   for (const name of new Set(blockedCommands.filter(name => !WORKER_COMMANDS.includes(name)))) {
-    await shim(name, fail(`${name} is blocked in this installation; use gh, which acts as ${github.login}.`))
+    await shim(name, fail(`${name} is blocked in this installation; it acts as ${github.login}.`))
   }
+
+  let credentialSection: string[]
+  if (useGitea) {
+    // Both helper lookup and its response are limited to this repository, including deployment subpaths.
+    const site = new URL(gitea.baseUrl)
+    const origin = site.origin
+    const rewriteBase = gitea.baseUrl.replace(/\/+$/, '')
+    const host = new URL(gitea.baseUrl).host
+    const repositoryPath = [site.pathname.replace(/^\/+|\/+$/g, ''), deployment.repository].filter(Boolean).join('/')
+    const helperPath = join(dir, 'git-credential-forge')
+    await shim('git-credential-forge', [
+      '[ "$1" = "get" ] || exit 0',
+      'protocol= host= path=',
+      'while IFS= read -r line && [ -n "$line" ]; do',
+      '  case "$line" in protocol=*) protocol=${line#protocol=};; host=*) host=${line#host=};; path=*) path=${line#path=};; esac',
+      'done',
+      `[ "$protocol" = ${shellQuote(site.protocol.slice(0, -1))} ] && [ "$host" = ${shellQuote(host)} ] || exit 0`,
+      `case "$path" in ${shellQuote(repositoryPath)}|${shellQuote(`${repositoryPath}.git`)}) ;; *) exit 0;; esac`,
+      `printf 'username=%s\\npassword=%s\\n' ${shellQuote(gitea.login)} ${shellQuote(gitea.token)}`,
+    ].join('\n'))
+    await shim('gitea-api', [
+      // The program and its credential travel through stdin, never argv or a credential-shaped worker variable.
+      `exec ${shellQuote(process.execPath)} - "$@" <<'DSH_GITEA_REQUEST'`,
+      `const token = ${JSON.stringify(gitea.token)};`,
+      `const base = ${JSON.stringify(`${gitea.baseUrl.replace(/\/+$/, '')}/api/v1/`)};`,
+      `const baseBranch = ${JSON.stringify(baseBranch)};`,
+      'const [method, endpoint, body] = process.argv.slice(2);',
+      'const fail = error => { console.error(String(error.message ?? error).split(token).join("[redacted]")); process.exitCode = 1; };',
+      'async function request() {',
+      '  if (!method || !endpoint) throw new Error("usage: gitea-api METHOD ENDPOINT [JSON]");',
+      '  if (/^[a-z]+:|^\\/|(?:^|\\/)\\.\\.(?:\\/|$)/i.test(endpoint)) throw new Error("Expected a relative Gitea API endpoint");',
+      '  let effectiveBody = body;',
+      '  if (baseBranch && String(method).toUpperCase() === "POST" && /^repos\\/[^/?]+\\/[^/?]+\\/pulls(?:\\?.*)?$/i.test(endpoint)) {',
+      '    let payload = {};',
+      '    if (effectiveBody) {',
+      '      try { payload = JSON.parse(effectiveBody); } catch { throw new Error("Expected valid JSON body for Gitea pull request"); }',
+      '      if (!payload || typeof payload !== "object" || Array.isArray(payload)) throw new Error("Expected JSON object body for Gitea pull request");',
+      '    }',
+      '    if (payload.base === undefined || payload.base === null || payload.base === "") {',
+      '      payload.base = baseBranch;',
+      '      effectiveBody = JSON.stringify(payload);',
+      '    } else if (payload.base !== baseBranch) {',
+      '      throw new Error("Rejected Gitea pull request: base " + JSON.stringify(payload.base) + " does not match configured base branch " + JSON.stringify(baseBranch));',
+      '    }',
+      '  }',
+      '  const target = new URL(endpoint, base);',
+      '  if (!target.href.startsWith(base)) throw new Error("Expected a relative Gitea API endpoint");',
+      '  const response = await fetch(target, { method, redirect: "error",',
+      '    headers: { Authorization: `token ${token}`, ...(effectiveBody ? { "Content-Type": "application/json" } : {}) },',
+      '    ...(effectiveBody ? { body: effectiveBody } : {}), signal: AbortSignal.timeout(30000) });',
+      '  const text = await response.text();',
+      '  if (!response.ok) throw new Error(`Gitea API ${response.status}: ${text.slice(0, 300)}`);',
+      '  process.stdout.write(text.split(token).join("[redacted]"));',
+      '}',
+      'request().catch(fail);',
+      'DSH_GITEA_REQUEST',
+    ].join('\n'))
+    credentialSection = [
+      `[credential "${origin}"]`, '\tuseHttpPath = true', `\thelper = ${gitQuote(helperPath)}`,
+      `[url "${rewriteBase}/"]`, `\tinsteadOf = git@${host}:`, `\tinsteadOf = ssh://git@${host}/`,
+    ]
+  } else {
+    credentialSection = [
+      '[credential "https://github.com"]', `\thelper = ${gitQuote(credentialHelper(github.cli))}`,
+      '[url "https://github.com/"]', '\tinsteadOf = git@github.com:', '\tinsteadOf = ssh://git@github.com/',
+    ]
+  }
+
   for (const name of before) if (!kept.has(name)) await unlink(join(dir, name))
   await own(workerGitConfig(stateDir), [
     MARKER,
     // Make git refuse to commit without an explicit identity set by the worker instead of guessing from the operator's OS user.
     '[user]', '\tuseConfigOnly = true',
     '[credential]', '\thelper =',
-    '[credential "https://github.com"]', `\thelper = ${gitQuote(credentialHelper(github.cli))}`,
-    '[url "https://github.com/"]', '\tinsteadOf = git@github.com:', '\tinsteadOf = ssh://git@github.com/',
+    ...credentialSection,
     // Include Git LFS filters because the operator's global gitconfig (which usually holds them) is ignored.
     '[filter "lfs"]', '\tclean = git-lfs clean -- %f', '\tsmudge = git-lfs smudge -- %f', '\tprocess = git-lfs filter-process', '\trequired = true',
   ].join('\n') + '\n')
@@ -134,12 +263,15 @@ export async function runAsWorker(subprocess: SubprocessRuntime, argv: string[],
   throw new CliError(read(handle.collected.stderr).trim() || `${argv.join(' ')} ${ended}`, undefined, exitCode ?? undefined)
 }
 
-/** Verifies that worker git invocations resolve the deployment's GitHub credential helper. */
-export async function verifyEnvironment(deployment: Pick<Deployment, 'github' | 'stateDir'>, subprocess: SubprocessRuntime, signal: AbortSignal): Promise<void> {
-  const { github, stateDir } = deployment
+/** Verifies that worker git invocations resolve the deployment's credential helper. */
+export async function verifyEnvironment(deployment: Pick<Deployment, 'github' | 'gitea' | 'provider' | 'stateDir'>, subprocess: SubprocessRuntime, signal: AbortSignal): Promise<void> {
+  const { github, gitea, stateDir } = deployment
+  const useGitea = deployment.provider === 'gitea' && !!gitea
+  const origin = useGitea ? new URL(gitea.baseUrl).origin : 'https://github.com'
+  const expectedHelper = useGitea ? join(workerBin(stateDir), 'git-credential-forge') : credentialHelper(github.cli)
   // `-z` separates fields with NUL and never quotes paths.
-  const helpers = (await runAsWorker(subprocess, ['git', 'config', '-z', '--show-origin', '--get-all', 'credential.https://github.com.helper'], stateDir, AbortSignal.any([signal, AbortSignal.timeout(60_000)])).catch(() => '')).split('\0')
-  if (helpers.join('\0') !== [`file:${workerGitConfig(stateDir)}`, credentialHelper(github.cli), ''].join('\0')) throw new SetupError('gitTooOld')
+  const helpers = (await runAsWorker(subprocess, ['git', 'config', '-z', '--show-origin', '--get-all', `credential.${origin}.helper`], stateDir, AbortSignal.any([signal, AbortSignal.timeout(60_000)])).catch(() => '')).split('\0')
+  if (helpers.join('\0') !== [`file:${workerGitConfig(stateDir)}`, expectedHelper, ''].join('\0')) throw new SetupError('gitTooOld')
 }
 
 /**

@@ -2,7 +2,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { UserError } from '../src/core/index.ts'
 import { Commands } from '../src/infra/commands.ts'
-import { Setup } from '../src/app/setup.ts'
+import { Setup, setupChanged } from '../src/app/setup.ts'
 import { SettingsConflict } from '../src/app/settings.ts'
 import { startRuntime, type Host } from './fixtures/host.ts'
 
@@ -14,6 +14,20 @@ function deferred<T>() {
   return { promise, resolve }
 }
 const model = { provider: 'worker-provider', model: 'worker-model' }
+
+it('normalizes a missing legacy GitHub provider before detecting setup changes', async () => {
+  h = await startRuntime()
+  const current = h.runtime.settings.current()
+  const legacy = structuredClone(current)
+  delete (legacy.sources.github!.config as Record<string, unknown>).provider
+  const edited = structuredClone(legacy)
+  ;(edited.sources.github!.config as Record<string, unknown>).pollSeconds = 120
+  expect(setupChanged(legacy, edited)).toBe(false)
+
+  const switched = structuredClone(edited)
+  ;(switched.sources.github!.config as Record<string, unknown>).provider = 'gitea'
+  expect(setupChanged(edited, switched)).toBe(true)
+})
 
 it('refuses a save of a block that another save changed during its model or account check, and saves nothing of it', async () => {
   h = await startRuntime()

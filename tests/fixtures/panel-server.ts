@@ -15,12 +15,13 @@ import type { DroppedReply, HistoryView, Problem, PromptsView, SetupView, Source
 import { SETUP_FIELDS } from '../../src/deployment.ts'
 import { EvalConfigSchema, ExecutorConfigSchema, PolicyConfigSchema, SettingsSchema } from '../../src/policy.ts'
 import { SetupError, type SetupCode } from '../../src/setup.ts'
-import { feishuChannel } from '../../src/sources/feishu-trigger.ts'
-import { githubChannel } from '../../src/sources/github-trigger.ts'
-import { feishuKind } from '../../src/sources/feishu.ts'
-import { githubKind } from '../../src/sources/github.ts'
+import { feishuChannel } from '../../src/sources/feishu/trigger.ts'
+import { githubChannel } from '../../src/sources/repo/github/trigger.ts'
+import { feishuKind } from '../../src/sources/feishu/index.ts'
+import { githubKind } from '../../src/sources/repo/index.ts'
 import type { Health } from '../../src/sources/host.ts'
 import type { SourceKind } from '../../src/sources/kind.ts'
+import { redactSourceConfig, resolveSecretEdits, sourceSecretStatus } from '../../src/sources/secrets.ts'
 import { testDeployment } from './deployment.ts'
 
 export const MEMBER = 'ou_alice'
@@ -37,13 +38,16 @@ export function actor(source: string, id: string, human = true): Actor {
 type TicketFields = Omit<TicketRow, 'stage' | 'action'>
 const TICKET = {
   id: 't1', title: '修复回归', state: 'open', actions: { retry: false, stop: true }, strength: 'explicit', ended: undefined,
-  attention: undefined, assignments: 1, inputs: 2, undelivered: 0, deliveryError: undefined, sessionId: 'worker-t1', directory: '/w/t1',
+  attention: undefined, attentions: [], attentionCount: 0,
+  assignments: 1, inputs: 2, undelivered: 0, deliveryError: undefined, sessionId: 'worker-t1', directory: '/w/t1',
   summary: 'working on it', createdAt: '2026-09-22T00:00:00Z', updatedAt: '2026-09-23T00:00:00Z',
   threads: [{ key: 'github:42', source: 'github', title: '#42 Fix login', url: 'https://github.com/acme/widgets/pull/42',
     facts: { number: { value: '#42' }, ci: { label: { zh: 'CI 失败', en: 'CI failed' }, value: '1', problem: true } } }],
 } satisfies TicketFields
-export const ticketSummary = (fields: Partial<TicketFields> = {}, stage: TicketStage = { stage: 'working' }): TicketRow =>
-  ({ ...TICKET, ...fields, ...stage })
+export const ticketSummary = (fields: Partial<TicketFields> = {}, stage: TicketStage = { stage: 'working' }): TicketRow => {
+  const attentions = fields.attentions ?? (fields.attention ? [{ ...fields.attention, ...fields.reply ? { reply: fields.reply } : {} }] : [])
+  return { ...TICKET, ...fields, ...stage, attentions, attention: attentions[0], attentionCount: attentions.length }
+}
 export const threadSummary = (fields: Partial<ThreadRow> = {}): ThreadRow => ({
   key: 'feishu:oc_1:om_root', source: 'feishu', title: '这个文案好奇怪', stage: 'subscribed', latest: undefined, lastAt: '2026-09-23T00:00:00Z',
   createdAt: '2026-09-22T00:00:00Z', subscriptions: 1, tickets: [{ id: 't1', title: '修复回归', state: 'open' }], evaluating: undefined,
@@ -89,6 +93,7 @@ export interface PanelServer {
   joinError?: string
   settings: Settings; revisions: Record<string, number>
   prompts: PromptsView
+  skillEnv?: ApiResponse<'GET skill-env'>
   tickets: { open: TicketRow[]; ended: TicketRow[] }; ticketDetails: Record<string, TicketPageView>
   threads: ThreadRow[]
   threadPages: (key: string, query: { before?: string; around?: string }) => ThreadPageView | undefined
@@ -135,7 +140,8 @@ function sourceSettings(): SourceView[] {
     const policy = kind.policy && { fields: kind.policy.fields, explicit: kind.policy.explicit, ...kind.policy.rows
       ? { rows: kind.policy.rows(config) } : {}, ...sync ? { sync } : {} }
     return { id: kind.kind, kind: kind.kind, title: kind.title, description: kind.description, installed: true,
-      value: { enabled: server.settings.sources[kind.kind]?.enabled ?? true, config },
+      value: { enabled: server.settings.sources[kind.kind]?.enabled ?? true, config: redactSourceConfig(config, kind.fields) },
+      secrets: sourceSecretStatus(config, kind.fields),
         revision: server.revisions[`source:${kind.kind}`] ?? 0,
       restarts: SETUP_FIELDS[kind.kind] ?? [], fields: kind.fields, facts: kind.facts?.(resolved()) ?? {},
       labels: kind.kind === 'feishu' ? { oc_team: '团队群', oc_other: '另一个群', ...server.joined } : {}, ...problem ? { problem } : {},
@@ -338,6 +344,7 @@ const ROUTES: { [K in keyof Api]: Route<K> } = {
     server.tickets.open = []; server.person = server.person.filter(ticket => ticket.id !== params.id)
     return { stopped: true }
   } },
+  'POST tickets/:id/review': { body: true, answer: () => ({ reviewed: true }) },
   'POST executor/pause': { body: true, answer: ({ body }) => {
     server.settings = { ...server.settings, paused: body.paused }
     server.revisions.pause = (server.revisions.pause ?? 0) + 1
@@ -354,7 +361,7 @@ const ROUTES: { [K in keyof Api]: Route<K> } = {
     else if (block === 'eval') server.settings = { ...server.settings, eval: EvalConfigSchema.parse(body.value) }
     else if (source) {
       const { enabled, config: value } = SourceSave.parse(body.value)
-      const config = source.schema.parse(value)
+      const config = source.schema.parse(resolveSecretEdits(value, server.settings.sources[source.kind]?.config ?? {}, source.fields))
       // As on the server, a changed CLI that fails its check refuses the save with the setup problem.
       if (config.cli === 'lark-broken') {
         const refused = new SetupError('feishuCliFailed', { output: 'lark-cli: app secret missing' })
@@ -373,6 +380,25 @@ const ROUTES: { [K in keyof Api]: Route<K> } = {
     groups: [{ id: 'worker-provider', name: 'Worker provider', models: [{ id: 'worker-model', name: 'Worker model',
       reasoning: { efforts: [{ id: 'high', name: 'High' }] } }] }] }) },
   'GET prompts': { query: ['revision', 'offset'], answer: () => server.prompts },
+  'GET skill-env': { answer: () => server.skillEnv ?? { file: `${MACHINE.stateDir}/credentials/skill-env.json`, revision: 'missing', skills: {}, execution: [] } },
+  'PUT skill-env': { body: true, answer: ({ body }) => {
+    if (body.baseRevision !== (server.skillEnv?.revision ?? 'missing')) return refuse(409, 'Skill environment manifest changed')
+    const incoming = body.skills as Record<string, Array<{ key: string; label?: string; type: 'text' | 'secret' | 'number' | 'boolean'; value?: unknown; keepSecret?: boolean; previousKey?: string }>>
+    const prev = server.skillEnv?.skills ?? {}
+    for (const [skill, items] of Object.entries(incoming)) {
+      if (items.some(item => item.keepSecret && !prev[skill]?.some(v => v.key === (item.previousKey ?? item.key) && v.type === 'secret'))) {
+        return refuse(409, 'Original secret is unavailable')
+      }
+    }
+    const nextSkills = Object.fromEntries(Object.entries(incoming).map(([skill, items]) => [
+      skill,
+      items.map(item => item.type === 'secret'
+        ? { key: item.key, label: item.label ?? '', type: 'secret' as const, configured: Boolean(item.value) || Boolean(item.keepSecret && prev[skill]?.find(v => v.key === (item.previousKey ?? item.key))?.configured) }
+        : { key: item.key, label: item.label ?? '', type: item.type, value: item.value as string | number | boolean | null }),
+    ]))
+    server.skillEnv = { file: server.skillEnv?.file ?? `${MACHINE.stateDir}/credentials/skill-env.json`, revision: `${body.baseRevision}:saved`, skills: nextSkills, execution: server.skillEnv?.execution ?? [] }
+    return server.skillEnv
+  } },
   'PUT prompts': { body: true, answer: ({ body }) => {
     const { revision } = server.prompts
     if (body.baseRevision !== revision) return refuse(409,

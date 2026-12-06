@@ -1,11 +1,12 @@
 /** What the Executor and its workers report about the Assignments that run tickets. */
-import { key } from './ids.ts'
 import { UserError } from './errors.ts'
 import { latestAssignment, liveTicket, runningAssignment } from './model.ts'
 import type { ReportState, Ticket } from './model.ts'
 import { EnginePart, type EngineOptions } from './part.ts'
 import type { Replies } from './replies.ts'
 import { automatic, type Tickets } from './tickets.ts'
+import { buildAttentions, pendingAttentions, setAttentions } from './interaction/pending.ts'
+import type { AttentionOption, AttentionQuestion } from './interaction/model.ts'
 
 /** What an Assignment reports: a worker's report, or the Executor's own (`waiting` after an idle turn, `failed` after an error). */
 export interface WorkerReport {
@@ -13,6 +14,10 @@ export interface WorkerReport {
   summary: string
   /** Open question for a person: a string asks it, `null` clears an open one, and `undefined` keeps the current one. */
   question?: string | null
+  /** Finite choices for `question`; omission means an open text question. */
+  options?: AttentionOption[]
+  /** Complete pending set of independently answerable questions; omitted preserves it, null clears it. */
+  questions?: AttentionQuestion[] | null
   /** The person's message whose request raised the question; routes the question to the channel where it was written. */
   askedBy?: string
   /** The person's question this report answers, which the worker thereby takes up; authorizes the main Session to send an answer reply. */
@@ -72,7 +77,9 @@ export class Assignments extends EnginePart {
   deliveryFailed(ticketId: string, assignmentId: string, error: string): void {
     const ticket = this.running(ticketId, assignmentId)
     if (!ticket) return
-    ticket.delivery = { error: error.slice(0, 300), at: this.now() }
+    const at = this.now()
+    const since = ticket.delivery?.since ?? ticket.delivery?.at ?? at
+    ticket.delivery = { error: error.slice(0, 300), at, since }
     this.repo.tickets.save(ticket)
   }
   /**
@@ -100,6 +107,8 @@ export class Assignments extends EnginePart {
     const ticket = this.require(ticketId)
     if (!liveTicket(ticket)) throw new UserError('ticketEnded')
     if (report.question && (report.state === 'ready' || report.answers)) throw new UserError('questionWithResult')
+    if ((report.question !== undefined && report.questions !== undefined) || (report.options !== undefined && !report.question)) throw new UserError('invalidAttention')
+    if (report.questions?.length && (report.state === 'ready' || report.answers)) throw new UserError('questionWithResult')
     if (report.askedBy && !report.question) throw new UserError('askerWithoutQuestion')
     const person = (id: string, channel: boolean) => {
       const trigger = this.repo.triggers.get(id)
@@ -111,19 +120,27 @@ export class Assignments extends EnginePart {
     if (!assignment) throw new UserError('unknownAssignment')
     if (assignment.state === 'ended') throw new UserError('assignmentEnded')
     const at = this.now()
-    const previous = ticket.attention
-    const ask = (question: string) => ({ id: key('attention', ticketId, question, at), question, ...(report.askedBy ? { triggerId: report.askedBy } : {}) })
-    const asked = report.question && report.question !== previous?.question ? ask(report.question) : previous
-    const attention = report.question === null || report.state === 'ready' ? undefined : asked
-    if (attention) ticket.attention = attention
-    else delete ticket.attention
+    const previous = pendingAttentions(ticket)
+    const questions = report.questions !== undefined ? report.questions ?? []
+      : report.question !== undefined ? report.question === null ? [] : [{ key: 'legacy', question: report.question,
+        ...(report.options ? { options: report.options } : {}), ...(report.askedBy ? { askedBy: report.askedBy } : {}) }] : undefined
+    const pending = report.state === 'ready' ? [] : questions === undefined ? previous
+      : buildAttentions(ticket, questions, assignment.id, this.policy().version, at)
+    for (const item of pending) if (item.triggerId && !person(item.triggerId, true)) throw new UserError('notAsker')
+    setAttentions(ticket, pending)
     // A replaced or cleared attention question withdraws any pending unsent reply for the previous question from the outbox.
-    if (previous && previous.id !== attention?.id) this.replies.withdrawAttention(previous.id)
+    for (const item of previous) if (!pending.some(current => current.id === item.id)) this.replies.withdrawAttention(item.id)
     assignment.report = { state: report.state, summary: report.summary, at }
     ticket.updatedAt = at
     if (report.answers && !ticket.answers?.includes(report.answers)) ticket.answers = [...ticket.answers ?? [], report.answers]
     if (report.answers) this.takeUp(ticketId, report.answers)
     if (report.state === 'blocked' || report.state === 'failed') ticket.undelivered = ticket.undelivered.filter(id => !automatic(ticket.inputs.find(input => input.id === id)))
+    if (report.state === 'ready' && this.options.policy().reviewGate) {
+      ticket.review = { state: 'pending', at }
+      this.repo.tickets.save(ticket)
+      return this.require(ticketId)
+    }
+    if (report.state !== 'ready' && report.state !== 'progress' && ticket.review?.state === 'pending') delete ticket.review
     this.repo.tickets.save(ticket)
     // A ticket that follows Threads ends with them: a ready report ends it only once followsDone holds, with that outcome.
     const ready = !ticket.follows?.length ? 'completed' : this.tickets.followsDone(ticket)?.outcome

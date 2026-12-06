@@ -1,15 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Engine, MemoryRepositories, key, type Assessor, type Executor, type Thread, type Ticket, type Trigger } from '../src/core/index.ts'
 import { backfillChat, consumerRetry, feishuKind, feishuTriggerId, feishuRef, feishuTime, feishuTrigger, historyEvent }
-  from '../src/sources/feishu.ts'
+  from '../src/sources/feishu/index.ts'
 import { KV } from '../src/kv.ts'
-import { apply as applyFeishu, pollThreads as pollFeishuThreads } from '../src/sources/feishu.ts'
-import { runFeishu } from '../src/sources/feishu-loops.ts'
-import { commentTrigger, githubAddress, githubChannel, issueTrigger, type GithubComment, type GithubIssue } from '../src/sources/github-trigger.ts'
-import { claimPull, observePull, pullEndNotices, pullOf, ticketBranch, type Pull } from '../src/sources/github-pull.ts'
-import { ciCounts, ciFact, ciSummary } from '../src/sources/github-read.ts'
-import { apply as applyGithub, githubKind, pollFailure, pollRound } from '../src/sources/github.ts'
-import { pollThreads as pollGithubThreads } from '../src/sources/github.ts'
+import { githubState } from '../src/sources/repo/github/state.ts'
+import { repoThreadId } from '../src/sources/repo/github/trigger.ts'
+import { apply as applyFeishu, pollThreads as pollFeishuThreads } from '../src/sources/feishu/index.ts'
+import { runFeishu } from '../src/sources/feishu/loops.ts'
+import { commentTrigger, githubAddress, githubChannel, issueTrigger, type GithubComment, type GithubIssue } from '../src/sources/repo/github/trigger.ts'
+import { claimPull, observePull, pullEndNotices, pullOf, ticketBranch, type Pull } from '../src/sources/repo/github/pull.ts'
+import { ciCounts, ciFact, ciSummary } from '../src/sources/repo/github/read.ts'
+import { apply as applyGithub, githubKind, pollFailure, pollRound } from '../src/sources/repo/index.ts'
+import { pollThreads as pollGithubThreads } from '../src/sources/repo/index.ts'
 import { SourceRegistry } from '../src/sources/registry.ts'
 import { cursorAt, POLL_HORIZON_MS } from '../src/sources/poll.ts'
 import { Store } from '../src/app/store.ts'
@@ -23,10 +25,13 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
+const GH_ORIGIN = { provider: 'github' as const, repository: 'acme/widgets' }
+const GH = githubState(GH_ORIGIN)
+const ghThread = (id: number | string) => `github:${repoThreadId(id, GH_ORIGIN)}`
 const MEMBER = 'ou_alice'
 function host(overrides: Partial<SourceContextDeps> = {}) {
   const store = new Store(join(mkdtempSync(join(tmpdir(), 'sources-')), 'db.sqlite'))
-  const settings = SettingsSchema.parse({ policy: { sources: { feishu: { allowed: [{ id: 'ou_alice', name: 'Alice' }], syncChat: 'oc_team' }, github: { allowed: [{ id: 'alice' }] } } }, eval: { mode: 'auto' }, sources: { feishu: { enabled: true, config: { chats: [{ chatId: 'oc_team', listen: 'mentions' }, { chatId: 'oc_observed', listen: 'all' }], directMessages: true } } } })
+  const settings = SettingsSchema.parse({ policy: { sources: { feishu: { allowed: [{ id: 'ou_alice', name: 'Alice' }], syncChat: 'oc_team' }, github: { allowed: [{ id: 'alice' }] } } }, eval: { mode: 'auto' }, sources: { github: { enabled: true, config: { repository: 'acme/widgets' } }, feishu: { enabled: true, config: { chats: [{ chatId: 'oc_team', listen: 'mentions' }, { chatId: 'oc_observed', listen: 'all' }], directMessages: true } } } })
   store.saveSettings(settings)
   const board = new HealthBoard()
   const sources = new SourceRegistry(() => store.settings(), board)
@@ -55,12 +60,12 @@ function emptyRegistry(): SourceRegistry {
   return sources
 }
 const subscribed = (h: ReturnType<typeof host>, ref: { source: string; id: string }, meta: Record<string, unknown> = {}) =>
-  h.store.threads.save({ key: `${ref.source}:${ref.id}`, ref, createdAt: new Date().toISOString(), subscriptions: ['ticket'], correlated: [], pending: [], meta })
+  h.store.threads.save({ key: `${ref.source}:${ref.id}`, ref, createdAt: new Date().toISOString(), subscriptions: ['ticket'], correlated: [], pending: [], meta: { ...(ref.source === 'github' ? { origin: GH_ORIGIN } : {}), ...meta } })
 const openTicket = (id: string): Ticket => ({ id, title: id, decisionId: `d-${id}`, mandate: { strength: 'explicit', policyVersion: '',
   basis: { via: 'listed' }, actor: { source: 'github', id: 'alice' }, scope: '' },
   channels: [], assignments: [], inputs: [], undelivered: [], createdAt: '', updatedAt: '', origin: { triggerId: `source-${id}`, triggerIds: [] } })
-const execution = (name: string) => ({ name, directory: `/w/${name}`, assignment: '' })
-const pulled = (number: number) => ({ follows: [{ thread: `github:${number}`, own: true }] })
+const execution = (name: string) => ({ name, directory: `/w/${name}`, assignment: '', repositoryOrigin: GH_ORIGIN })
+const pulled = (number: number) => ({ follows: [{ thread: ghThread(number), own: true }] })
 const endedPull = (number: number, at: string, merged = true): Pull =>
   ({ ...openPull(number), state: 'closed', merged, ...merged ? { merged_at: at } : { closed_at: at } })
 const agentsPull = (number: number, ref: string): Pull =>
@@ -327,7 +332,7 @@ describe('feishu source', () => {
 describe('github source', () => {
   it('normalizes comments and reviews into triggers with review-thread channels, and marks only GitHub Apps and machine accounts as automated', () => {
     const trigger = commentTrigger({ id: 5, body: 'nit', user: { login: 'review-bot[bot]', type: 'Bot' }, html_url: 'https://github.com/acme/widgets/pull/7#discussion_r5', updated_at: '2026-09-01T00:00:00Z' }, { number: 7, isPr: true, prAuthor: 'agent-bot' }, 'inline', 'agent-bot')
-    expect(trigger).toMatchObject({ source: 'github', threads: [{ source: 'github', id: '7' }], human: false, channel: { address: { number: '7', url: 'https://github.com/acme/widgets/pull/7#discussion_r5' } }, meta: { commentId: 5, kind: 'inline', prAuthor: 'agent-bot' } })
+    expect(trigger).toMatchObject({ source: 'github', threads: [{ source: 'github', id: repoThreadId(7, GH_ORIGIN) }], human: false, channel: { address: { number: '7', url: 'https://github.com/acme/widgets/pull/7#discussion_r5' } }, meta: { commentId: 5, kind: 'inline', prAuthor: 'agent-bot' } })
     // A review bot on an ordinary account counts as a person here; the prompts name it as automated.
     expect(commentTrigger({ id: 6, body: 'x', user: { login: 'review-bot', type: 'User' } }, { number: 7, isPr: false }, 'conversation', 'agent-bot').human).toBe(true)
     expect(commentTrigger({ id: 7, body: 'x', user: { login: 'ci[bot]', type: 'Bot' } }, { number: 7, isPr: false }, 'conversation', 'agent-bot').human).toBe(false)
@@ -410,13 +415,13 @@ describe('github source', () => {
       ref: 'agent/one', repo: { full_name: 'acme/widgets' } } })
     await observePull(h, agentsPull(9))
     expect(pullOf(h.store.tickets.get('t1')!)).toBe(9)
-    expect(h.store.threads.get('github:9')?.subscriptions).toEqual(['t1'])
+    expect(h.store.threads.get(ghThread(9))?.subscriptions).toEqual(['t1'])
     // A ticket that follows a PR moves to another only by its Executor's report.
     await observePull(h, agentsPull(10))
     expect(pullOf(h.store.tickets.get('t1')!)).toBe(9)
     expect(await observePull(h, endedPull(9, '2026-09-02T00:00:00Z'))).toBe(true)
     expect(h.store.tickets.get('t1')).toMatchObject({ ended: { by: 'executor', outcome: 'merged', at: '2026-09-02T00:00:00.000Z' } })
-    expect(h.store.threads.get('github:9')?.subscriptions).toEqual(['t1'])
+    expect(h.store.threads.get(ghThread(9))?.subscriptions).toEqual(['t1'])
     // The notice its end gives follows the language of the source request.
     const notices = pullEndNotices(h.store.tickets.get('t1')!, request.text, 'acme/widgets')
     expect(notices).toEqual([expect.objectContaining({ kind: 'notice', channel: expect.objectContaining({ source: 'feishu' }), text: expect.stringContaining('已合并') })])
@@ -439,8 +444,8 @@ describe('github source', () => {
     expect(claimPull(h, 't3', agentsPull(21, 'agent/fix-3'))).toBeUndefined()
     expect(claimPull(h, 't3', agentsPull(22, 'agent/fix-3'))).toBeUndefined()
     expect(await observePull(h, endedPull(22, '2026-09-02T00:00:00Z'))).toBe(true)
-    expect(h.store.tickets.get('t3')).toMatchObject({ follows: [{ thread: 'github:21', own: true },
-      { thread: 'github:22', own: true, closed: { at: '2026-09-02T00:00:00.000Z', outcome: 'merged' } }] })
+    expect(h.store.tickets.get('t3')).toMatchObject({ follows: [{ thread: ghThread(21), own: true },
+      { thread: ghThread(22), own: true, closed: { at: '2026-09-02T00:00:00.000Z', outcome: 'merged' } }] })
     expect(h.store.tickets.get('t3')).not.toHaveProperty('ended')
     expect(pullOf(h.store.tickets.get('t3')!)).toBe(21)
     expect(h.executor.stop).not.toHaveBeenCalled()
@@ -453,15 +458,15 @@ describe('github source', () => {
   it('follows a PR it opened again when it reopens, while another PR it opened is open', async () => {
     const h = host()
     h.store.tickets.save({ ...openTicket('t5'), execution: execution('fix-5'),
-      follows: [{ thread: 'github:21', own: true }, { thread: 'github:22', own: true, closed: { at: '2026-09-02T00:00:00.000Z', outcome: 'closed' } }] })
+      follows: [{ thread: ghThread(21), own: true }, { thread: ghThread(22), own: true, closed: { at: '2026-09-02T00:00:00.000Z', outcome: 'closed' } }] })
     await observePull(h, agentsPull(22, 'agent/fix-5'))
-    expect(h.store.tickets.get('t5')!.follows).toEqual([{ thread: 'github:21', own: true }, { thread: 'github:22', own: true }])
+    expect(h.store.tickets.get('t5')!.follows).toEqual([{ thread: ghThread(21), own: true }, { thread: ghThread(22), own: true }])
     h.store.close()
   })
   it('ends a ticket when its own PR merges, though the PR it started from is still open', async () => {
     const h = host()
     h.store.tickets.save({ id: 't4', title: 'four', decisionId: 'd4', mandate: { strength: 'explicit', policyVersion: '', basis: { via: 'listed' }, actor: { source: 'github', id: 'alice' }, scope: '' }, channels: [githubChannel(30, 'https://github.com/acme/widgets/pull/30#issuecomment-1')], assignments: [{ id: 'a1', state: 'running', createdAt: '2026-09-01T00:00:00Z' }], inputs: [], undelivered: [], execution: execution('fix-4'), origin: { triggerId: 'x', triggerIds: [] }, createdAt: '2026-09-01T00:00:00Z', updatedAt: '2026-09-01T00:00:00Z' })
-    h.store.threads.save({ key: 'github:30', ref: { source: 'github', id: '30' }, createdAt: '', subscriptions: ['t4'], correlated: [], pending: [], meta: { number: 30, isPr: true } })
+    h.store.threads.save({ key: ghThread(30), ref: { source: 'github', id: repoThreadId(30, GH_ORIGIN) }, createdAt: '', subscriptions: ['t4'], correlated: [], pending: [], meta: { number: 30, isPr: true } })
     expect(claimPull(h, 't4', agentsPull(31, 'agent/fix-4'))).toBeUndefined()
     expect(await observePull(h, endedPull(31, '2026-09-02T00:00:00Z'))).toBe(true)
     expect(h.store.tickets.get('t4')).toMatchObject({ ended: { outcome: 'merged' } })
@@ -479,7 +484,7 @@ describe('github source', () => {
   })
   it('polls subscribed PR threads since their checkpoint and skips the bot\'s own comments', async () => {
     const h = host()
-    const thread: Thread = { key: 'github:7', ref: { source: 'github', id: '7' }, createdAt: '2026-09-01T00:00:00Z',
+    const thread: Thread = { key: ghThread(7), ref: { source: 'github', id: repoThreadId(7, GH_ORIGIN) }, createdAt: '2026-09-01T00:00:00Z',
       lastAt: new Date().toISOString(), subscriptions: ['t'], correlated: [], pending: [], meta: { number: 7, isPr: true } }
     h.store.threads.save(thread)
     const comment = (id: number, login: string, at: string, body: string) => ({ id, body, user: { login }, created_at: at, updated_at: at })
@@ -488,16 +493,16 @@ describe('github source', () => {
         comment(3, 'b', '2026-09-01T02:00:00Z', 'new')] })
     await pollGithubThreads(h)
     expect(h.receive).toHaveBeenCalledTimes(1)
-    expect(h.receive.mock.calls[0]![0]).toMatchObject({ actor: { id: 'b' }, text: 'new', threads: [{ source: 'github', id: '7' }] })
-    expect(h.store.get('github-cursor:7')).toBeDefined()
+    expect(h.receive.mock.calls[0]![0]).toMatchObject({ actor: { id: 'b' }, text: 'new', threads: [{ source: 'github', id: repoThreadId(7, GH_ORIGIN) }] })
+    expect(h.store.get(GH.cursor(7))).toBeDefined()
     // A Thread whose title the Source had not read yet is named by its number and title, with its number as a fact.
-    expect(h.store.threads.get('github:7')!.meta).toMatchObject({ title: 'Fix the margin', label: '#7 Fix the margin', facts: { number: { value: '#7' } } })
+    expect(h.store.threads.get(ghThread(7))!.meta).toMatchObject({ title: 'Fix the margin', label: '#7 Fix the margin', facts: { number: { value: '#7' } } })
     h.store.close()
   })
   it('polls a subscribed Thread for two weeks after the Ticket that follows it ended', async () => {
     const h = host()
     const day = 24 * 3600_000
-    h.store.threads.save({ key: 'github:7', ref: { source: 'github', id: '7' }, createdAt: '2026-09-01T00:00:00Z',
+    h.store.threads.save({ key: ghThread(7), ref: { source: 'github', id: repoThreadId(7, GH_ORIGIN) }, createdAt: '2026-09-01T00:00:00Z',
       lastAt: new Date(Date.now() - 30 * day).toISOString(), subscriptions: ['t1'], correlated: [], pending: [],
       meta: { number: 7, isPr: false, title: 'Login fails' } })
     const ended = (ago: number) => h.store.tickets.save({ ...openTicket('t1'),
@@ -514,7 +519,7 @@ describe('github source', () => {
   it('polls a subscribed Thread while a live ticket follows it or its last Trigger is under two weeks old', async () => {
     const h = host()
     const day = 24 * 3600_000
-    const thread = (lastAt: number, subscriptions = ['t']) => h.store.threads.save({ key: 'github:7', ref: { source: 'github', id: '7' },
+    const thread = (lastAt: number, subscriptions = ['t']) => h.store.threads.save({ key: ghThread(7), ref: { source: 'github', id: repoThreadId(7, GH_ORIGIN) },
       createdAt: '2026-09-01T00:00:00Z', lastAt: new Date(Date.now() - lastAt).toISOString(),
       subscriptions, correlated: [], pending: [], meta: { number: 7, isPr: false, title: 'Login fails' } })
     const reads = github(h, {})
@@ -533,7 +538,7 @@ describe('github source', () => {
   })
   it('takes in a review decision without a body and skips a plain review comment without one', async () => {
     const h = host()
-    h.store.threads.save({ key: 'github:7', ref: { source: 'github', id: '7' }, createdAt: '2026-09-01T00:00:00Z',
+    h.store.threads.save({ key: ghThread(7), ref: { source: 'github', id: repoThreadId(7, GH_ORIGIN) }, createdAt: '2026-09-01T00:00:00Z',
       lastAt: new Date().toISOString(), subscriptions: ['t'], correlated: [], pending: [], meta: { number: 7, isPr: true,
       title: 'Fix the margin' } })
     github(h, { 'pulls/7': openPull(7), 'pulls/7/reviews': [
@@ -548,7 +553,7 @@ describe('github source', () => {
   it('reads each PR once per round and takes its end, auto-merge and CI from that read', async () => {
     const h = host()
     h.store.tickets.save({ ...openTicket('t9'), ...pulled(9) })
-    h.store.threads.save({ key: 'github:9', ref: { source: 'github', id: '9' }, createdAt: '', lastAt: new Date().toISOString(),
+    h.store.threads.save({ key: ghThread(9), ref: { source: 'github', id: repoThreadId(9, GH_ORIGIN) }, createdAt: '', lastAt: new Date().toISOString(),
       subscriptions: ['t9'], correlated: [], pending: [], meta: { number: 9, isPr: true, title: 'Fix' } })
     const pr = { number: 9, title: 'Fix', state: 'open', auto_merge: { merge_method: 'merge' } as unknown,
       html_url: 'https://github.com/acme/widgets/pull/9', user: { login: 'agent-bot' },
@@ -559,7 +564,7 @@ describe('github source', () => {
     await pollRound(h)
     // The notification, the ticket's PR and the subscribed Thread share one read of the PR.
     expect(reads.filter(path => path === 'pulls/9')).toHaveLength(1)
-    const facts = () => h.store.threads.get('github:9')!.meta.facts as Record<string, unknown>
+    const facts = () => h.store.threads.get(ghThread(9))!.meta.facts as Record<string, unknown>
     expect(facts()).toMatchObject({ autoMerge: { label: { zh: '自动合并', en: 'Auto-merge' } }, ci: { value: '1' } })
     routes['pulls/9'] = { ...pr, auto_merge: null }
     routes['commits/abc/check-runs'] = { check_runs: [{ name: 'test', status: 'completed', conclusion: 'failure' }] }
@@ -574,8 +579,8 @@ describe('github source', () => {
   })
   it('reads each notified Issue alone and reads a failed one again next round, from where it was', async () => {
     const h = host()
-    h.store.set('github-since', '2026-09-08T00:00:00.000Z')
-    h.store.threads.save({ key: 'github:12', ref: { source: 'github', id: '12' }, createdAt: '', subscriptions: [], correlated: [],
+    h.store.set(GH.since, '2026-09-08T00:00:00.000Z')
+    h.store.threads.save({ key: ghThread(12), ref: { source: 'github', id: repoThreadId(12, GH_ORIGIN) }, createdAt: '', subscriptions: [], correlated: [],
       pending: [], meta: {} })
     const mention = (id: number, number: number, at: string): GithubComment => ({ id, body: '@agent-bot take this',
       user: { login: 'alice', type: 'User' }, html_url: `https://github.com/acme/widgets/issues/${number}#issuecomment-${id}`,
@@ -588,41 +593,41 @@ describe('github source', () => {
     await expect(pollRound(h)).rejects.toThrow('#12: Error: gh: Bad Gateway (HTTP 502)')
     expect(h.receive.mock.calls.map(([trigger]) => trigger.meta.number)).toEqual([13])
     // The cursor moved together with the Issue it does not cover yet.
-    expect(Date.parse(h.store.get<string>('github-since')!)).toBeGreaterThan(Date.parse('2026-09-08T00:00:00.000Z'))
-    expect(h.store.get('github-retry')).toEqual({ 12: { since: '2026-09-08T00:00:00.000Z', pr: false, attempts: 1, failedAt: expect.any(String) } })
-    expect(h.store.threads.get('github:12')!.meta.pollError).toContain('Bad Gateway')
+    expect(Date.parse(h.store.get<string>(GH.since)!)).toBeGreaterThan(Date.parse('2026-09-08T00:00:00.000Z'))
+    expect(h.store.get(GH.retries)).toEqual({ 12: { since: '2026-09-08T00:00:00.000Z', pr: false, attempts: 1, failedAt: expect.any(String) } })
+    expect(h.store.threads.get(ghThread(12))!.meta.pollError).toContain('Bad Gateway')
     Object.assign(routes, { notifications: [], 'issues/12': issue(12, { created_at: '2026-08-01T00:00:00Z' }),
       'issues/12/comments': [mention(2, 12, '2026-09-08T02:00:00Z')] })
     await pollRound(h)
     expect(h.receive.mock.calls.map(([trigger]) => trigger.meta.number)).toEqual([13, 12])
-    expect(h.store.get('github-retry')).toEqual({})
-    expect(h.store.threads.get('github:12')!.meta).not.toHaveProperty('pollError')
+    expect(h.store.get(GH.retries)).toEqual({})
+    expect(h.store.threads.get(ghThread(12))!.meta).not.toHaveProperty('pollError')
     h.store.close()
   })
   it('drops an Issue GitHub reports as deleted after recording it, and reads one it answers 404 for again', async () => {
     const h = host()
-    h.store.set('github-since', '2026-09-08T00:00:00.000Z')
+    h.store.set(GH.since, '2026-09-08T00:00:00.000Z')
     h.store.tickets.save(openTicket('t14'))
-    h.store.threads.save({ key: 'github:14', ref: { source: 'github', id: '14' }, createdAt: '', lastAt: new Date().toISOString(),
+    h.store.threads.save({ key: ghThread(14), ref: { source: 'github', id: repoThreadId(14, GH_ORIGIN) }, createdAt: '', lastAt: new Date().toISOString(),
       subscriptions: ['t14'], correlated: [], pending: [], meta: { number: 14, isPr: false, title: 'Gone' } })
     const deleted = refused(410, 'This issue was deleted')
     github(h, { notifications: [notification(14), notification(15)], 'issues/14': deleted, 'issues/15': deleted })
     await pollRound(h)
-    expect(h.store.get('github-retry')).toEqual({})
+    expect(h.store.get(GH.retries)).toEqual({})
     // Dropping a read moves no read position.
-    expect(h.store.get('github-cursor:14')).toBeUndefined()
-    expect(h.store.threads.get('github:14')!.meta.pollError).toContain('deleted')
+    expect(h.store.get(GH.cursor(14))).toBeUndefined()
+    expect(h.store.threads.get(ghThread(14))!.meta.pollError).toContain('deleted')
     // Without a Thread to keep it, the Source's health names it.
     expect(h.health.github).toMatchObject({ state: 'ready', detail: '2 notifications; next poll ≥ 60s; deleted on GitHub: #14, #15' })
     // GitHub also answers 404 for a private repository the agent lost access to: that is a failure read again.
     github(h, { notifications: [notification(16)] })
     await expect(pollRound(h)).rejects.toThrow('#16: Error: gh: Not Found (HTTP 404)')
-    expect(h.store.get('github-retry')).toEqual({ 16: expect.objectContaining({ pr: false }) })
+    expect(h.store.get(GH.retries)).toEqual({ 16: expect.objectContaining({ pr: false }) })
     h.store.close()
   })
   it('skips and counts a notification or comment it cannot read, and names the count in the health', async () => {
     const h = host()
-    h.store.set('github-since', '2026-09-08T00:00:00.000Z')
+    h.store.set(GH.since, '2026-09-08T00:00:00.000Z')
     const comment = { id: 3, body: '@agent-bot please fix', user: { login: 'alice', type: 'User' },
       html_url: 'https://github.com/acme/widgets/issues/12#issuecomment-3', created_at: '2026-09-09T00:00:00Z', updated_at: '2026-09-09T00:00:00Z' }
     github(h, { notifications: [notification(12), { id: 'n-odd', subject: {} }], 'issues/12': issue(12,
@@ -635,7 +640,7 @@ describe('github source', () => {
   })
   it('reads every page of the notifications when GitHub says there are more, and waits as long as GitHub asks', async () => {
     const h = host()
-    h.store.set('github-since', '2026-09-08T00:00:00.000Z')
+    h.store.set(GH.since, '2026-09-08T00:00:00.000Z')
     const calls: string[][] = []
     vi.spyOn(h.commands, 'run').mockImplementation(async (_program, args) => {
       calls.push(args)
@@ -657,45 +662,45 @@ describe('github source', () => {
   })
   it('drops a notified Issue whose reads fail for a day, so the Source leaves the error, and keeps its read position', async () => {
     const h = host()
-    h.store.set('github-since', '2026-09-08T00:00:00.000Z')
-    h.store.threads.save({ key: 'github:16', ref: { source: 'github', id: '16' }, createdAt: '', subscriptions: [], correlated: [], pending: [],
+    h.store.set(GH.since, '2026-09-08T00:00:00.000Z')
+    h.store.threads.save({ key: ghThread(16), ref: { source: 'github', id: repoThreadId(16, GH_ORIGIN) }, createdAt: '', subscriptions: [], correlated: [], pending: [],
       meta: {} })
-    h.store.set('github-cursor:16', '2026-09-01T00:00:00.000Z')
+    h.store.set(GH.cursor(16), '2026-09-01T00:00:00.000Z')
     github(h, { notifications: [notification(16)] })
     await expect(pollRound(h)).rejects.toThrow('#16: Error: gh: Not Found (HTTP 404)')
-    const first = h.store.get<Record<string, { failedAt: string; attempts: number }>>('github-retry')![16]!
+    const first = h.store.get(GH.retries)![16]!
     expect(first).toMatchObject({ attempts: 1, failedAt: expect.any(String) })
     // However many reads failed, a day of failures has not passed: the read is retried, and the round still fails.
-    h.store.set('github-retry', { 16: { ...first, attempts: 99 } })
+    h.store.set(GH.retries, { 16: { ...first, attempts: 99 } })
     github(h, { notifications: [] })
     await expect(pollRound(h)).rejects.toThrow('#16')
     // A day after the first failed read, it is dropped: its Thread keeps the error, the health names it, and the round does not
     // fail. Its read position stays, so a later read takes in what the failed reads missed.
-    h.store.set('github-retry', { 16: { ...first, failedAt: new Date(Date.now() - 25 * 3600_000).toISOString() } })
+    h.store.set(GH.retries, { 16: { ...first, failedAt: new Date(Date.now() - 25 * 3600_000).toISOString() } })
     await pollRound(h)
-    expect(h.store.get('github-retry')).toEqual({})
-    expect(h.store.get('github-cursor:16')).toBe('2026-09-01T00:00:00.000Z')
-    expect(h.store.threads.get('github:16')?.meta.pollError).toContain('Not Found')
+    expect(h.store.get(GH.retries)).toEqual({})
+    expect(h.store.get(GH.cursor(16))).toBe('2026-09-01T00:00:00.000Z')
+    expect(h.store.threads.get(ghThread(16))?.meta.pollError).toContain('Not Found')
     expect(h.health.github).toMatchObject({ state: 'ready',
       detail: '0 notifications; next poll ≥ 60s; dropped after their reads kept failing: #16' })
     h.store.close()
   })
   it('polls the PRs of open tickets and subscribed Threads although the notifications fail, and then fails the round', async () => {
     const h = host()
-    h.store.set('github-since', '2026-09-08T00:00:00.000Z')
-    h.store.threads.save({ key: 'github:7', ref: { source: 'github', id: '7' }, createdAt: '2026-09-01T00:00:00Z',
+    h.store.set(GH.since, '2026-09-08T00:00:00.000Z')
+    h.store.threads.save({ key: ghThread(7), ref: { source: 'github', id: repoThreadId(7, GH_ORIGIN) }, createdAt: '2026-09-01T00:00:00Z',
       lastAt: new Date().toISOString(), subscriptions: ['t'], correlated: [], pending: [], meta: { number: 7, isPr: false,
       title: 'Login fails' } })
     github(h, { notifications: refused(503, 'Service Unavailable'), 'issues/7/comments': [{ id: 3, body: 'still broken',
       user: { login: 'b', type: 'User' }, created_at: '2026-09-02T00:00:00Z', updated_at: '2026-09-02T00:00:00Z' }] })
     await expect(pollRound(h)).rejects.toThrow('HTTP 503')
     expect(h.receive).toHaveBeenCalledWith(expect.objectContaining({ text: 'still broken' }))
-    expect(h.store.get('github-since')).toBe('2026-09-08T00:00:00.000Z')
+    expect(h.store.get(GH.since)).toBe('2026-09-08T00:00:00.000Z')
     h.store.close()
   })
   it('takes in the description of a notified PR someone opened since the cursor, as a new PR\'s stream does', async () => {
     const h = host()
-    h.store.set('github-since', '2026-09-08T00:00:00.000Z')
+    h.store.set(GH.since, '2026-09-08T00:00:00.000Z')
     const pr = { ...openPull(9), body: '@agent-bot please review', created_at: '2026-09-09T00:00:00Z' }
     github(h, { notifications: [notification(9, 'pulls')], 'pulls/9': pr })
     await pollRound(h)
@@ -705,10 +710,10 @@ describe('github source', () => {
       meta: expect.objectContaining({ number: 9, isPr: true, prAuthor: 'carol' }) })])
     // The agent's own PR, and one opened before the cursor, bring no description.
     h.receive.mockClear()
-    h.store.set('github-since', '2026-09-08T00:00:00.000Z')
+    h.store.set(GH.since, '2026-09-08T00:00:00.000Z')
     github(h, { notifications: [notification(9, 'pulls')], 'pulls/9': { ...pr, user: { login: 'agent-bot' } } })
     await pollRound(h)
-    h.store.set('github-since', '2026-09-10T00:00:00.000Z')
+    h.store.set(GH.since, '2026-09-10T00:00:00.000Z')
     github(h, { notifications: [{ ...notification(9, 'pulls'), updated_at: '2026-09-11T00:00:00Z' }], 'pulls/9': pr })
     await pollRound(h)
     expect(h.receive.mock.calls.filter(([trigger]) => trigger.meta.kind === 'pull')).toEqual([])
@@ -717,23 +722,23 @@ describe('github source', () => {
   it('reads a subscribed default-branch CI Thread as no Issue, and keeps no poll error on it', async () => {
     const h = host()
     h.store.tickets.save(openTicket('ticket'))
-    subscribed(h, { source: 'github', id: 'ci:main' })
-    h.store.threads.save({ ...h.store.threads.get('github:ci:main')!, lastAt: new Date().toISOString() })
+    subscribed(h, { source: 'github', id: repoThreadId('ci:main', GH_ORIGIN) })
+    h.store.threads.save({ ...h.store.threads.get(ghThread('ci:main'))!, lastAt: new Date().toISOString() })
     const reads = github(h, {})
     await pollGithubThreads(h)
     expect(reads).toEqual([])
-    expect(h.store.threads.get('github:ci:main')!.meta).not.toHaveProperty('pollError')
+    expect(h.store.threads.get(ghThread('ci:main'))!.meta).not.toHaveProperty('pollError')
     h.store.close()
   })
   it('drops an Issue or a ticket\'s PR that GitHub answers 410 for, and keeps a failed PR read on its Thread', async () => {
     const h = host()
-    h.store.set('github-since', '2026-09-08T00:00:00.000Z')
-    h.store.tickets.save({ ...openTicket('ticket'), follows: [{ thread: 'github:7', own: true }, { thread: 'github:8', own: true }] })
-    subscribed(h, { source: 'github', id: '5' }, { number: 5, isPr: false, title: 'Gone' })
-    h.store.threads.save({ ...h.store.threads.get('github:5')!, lastAt: new Date().toISOString() })
+    h.store.set(GH.since, '2026-09-08T00:00:00.000Z')
+    h.store.tickets.save({ ...openTicket('ticket'), follows: [{ thread: ghThread(7), own: true }, { thread: ghThread(8), own: true }] })
+    subscribed(h, { source: 'github', id: repoThreadId(5, GH_ORIGIN) }, { number: 5, isPr: false, title: 'Gone' })
+    h.store.threads.save({ ...h.store.threads.get(ghThread(5))!, lastAt: new Date().toISOString() })
     // The PRs' Threads, which nothing subscribes to, so only the ticket's PR reads reach them.
     for (const number of [7, 8]) {
-      h.store.threads.save({ key: `github:${number}`, ref: { source: 'github', id: String(number) }, createdAt: '', subscriptions: [],
+      h.store.threads.save({ key: ghThread(number), ref: { source: 'github', id: repoThreadId(number, GH_ORIGIN) }, createdAt: '', subscriptions: [],
         correlated: [], pending: [], meta: {} })
     }
     github(h, { notifications: [], 'issues/5/comments': refused(410, 'Gone'), 'pulls/7': refused(410, 'Gone') })
@@ -746,8 +751,8 @@ describe('github source', () => {
       return JSON.stringify(args.includes('--slurp') ? [[]] : [])
     })
     await expect(pollRound(h)).rejects.toThrow(/#8: .*502/)
-    expect(h.store.threads.get('github:8')!.meta.pollError).toContain('502')
-    expect(h.store.threads.get('github:7')!.meta.pollError).toContain('410')
+    expect(h.store.threads.get(ghThread(8))!.meta.pollError).toContain('502')
+    expect(h.store.threads.get(ghThread(7))!.meta.pollError).toContain('410')
     vi.mocked(h.commands.run).mockImplementation(async (_program, args) => {
       const path = args[1]!.replace(/^repos\/acme\/widgets\//, '').split('?')[0]!
       if (path === 'notifications') return 'HTTP/2.0 200 OK\r\n\r\n[]'
@@ -818,7 +823,7 @@ describe('github source', () => {
   /** GitHub as `pollRound` reads it after `since`: one notification per Issue, the Issues, and their conversation comments by number. */
   function notify(h: ReturnType<typeof host>, issues: GithubIssue[], comments: Record<number, GithubComment[]> = {},
     since = '2026-09-08T00:00:00.000Z') {
-    h.store.set('github-since', since)
+    h.store.set(GH.since, since)
     // A notification is as new as the latest change it reports: the Issue or its newest comment.
     const updated = (item: GithubIssue) => [item.updated_at ?? item.created_at,
       ...(comments[item.number] ?? []).map(comment => comment.updated_at ?? '')].sort().at(-1)!
@@ -838,15 +843,15 @@ describe('github source', () => {
     notify(h, [issue(12, { body: '@agent-bot please fix the login' }), issue(13, { pull_request: { url: 'x' } }), issue(14, agents)])
     await pollRound(h)
     expect(h.receive).toHaveBeenCalledOnce()
-    const id = key('github-issue', '12')
+    const id = key('github-issue', 'https://github.com', 'acme/widgets', '12')
     const url = 'https://github.com/acme/widgets/issues/12'
-    expect(h.receive.mock.calls[0]![0]).toEqual({ id, source: 'github', threads: [{ source: 'github', id: '12' }],
+    expect(h.receive.mock.calls[0]![0]).toEqual({ id, source: 'github', threads: [{ source: 'github', id: repoThreadId(12, GH_ORIGIN) }],
       actor: { source: 'github', id: 'alice' }, human: true, at: '2026-09-09T00:00:00Z',
       text: 'Login fails\n\n@agent-bot please fix the login', addressed: 'mention', channel: githubChannel(12, url), url,
-      meta: { number: 12, isPr: false, kind: 'issue' } })
+      meta: { number: 12, isPr: false, kind: 'issue', origin: GH_ORIGIN } })
     // An allowed sender's mention is an explicit request on that poll.
     expect(h.engine.candidate(id)?.strength).toBe('explicit')
-    expect(h.store.threads.get('github:12')!.meta).toMatchObject({ title: 'Login fails', label: '#12 Login fails' })
+    expect(h.store.threads.get(ghThread(12))!.meta).toMatchObject({ title: 'Login fails', label: '#12 Login fails' })
     h.store.close()
   })
   it('takes in a comment on an earlier Issue from its notification, without the Issue body', async () => {
@@ -870,8 +875,8 @@ describe('github source', () => {
     await pollRound(h)
     await pollRound(h)
     expect(h.receive).toHaveBeenCalledTimes(2)
-    expect(h.store.read.threadTriggers('github:12', 10).map(trigger => trigger.id)).toEqual([key('github-issue', '12')])
-    expect(h.store.decisions.byThread('github:12').map(decision => decision.triggerIds)).toEqual([[key('github-issue', '12')]])
+    expect(h.store.read.threadTriggers(ghThread(12), 10).map(trigger => trigger.id)).toEqual([key('github-issue', 'https://github.com', 'acme/widgets', '12')])
+    expect(h.store.decisions.byThread(ghThread(12)).map(decision => decision.triggerIds)).toEqual([[key('github-issue', 'https://github.com', 'acme/widgets', '12')]])
     h.store.close()
   })
   it('takes in an Issue without a mention as a Trigger that is not addressed, and a bot\'s Issue as automated', async () => {
@@ -880,11 +885,11 @@ describe('github source', () => {
     await pollRound(h)
     const taken = (number: number) => h.receive.mock.calls.map(([trigger]) => trigger).find(trigger => trigger.meta.number === number)
     const [plain, bot] = [taken(12), taken(15)]
-    expect(plain).toMatchObject({ id: key('github-issue', '12'), human: true })
+    expect(plain).toMatchObject({ id: key('github-issue', 'https://github.com', 'acme/widgets', '12'), human: true })
     expect(plain).not.toHaveProperty('addressed')
-    expect(bot).toMatchObject({ id: key('github-issue', '15'), human: false })
+    expect(bot).toMatchObject({ id: key('github-issue', 'https://github.com', 'acme/widgets', '15'), human: false })
     // The Issue's own read position moves past what this round read.
-    expect(Date.parse(h.store.get<string>('github-cursor:12')!)).toBeGreaterThan(Date.parse('2026-09-08T00:00:00.000Z'))
+    expect(Date.parse(h.store.get<string>(GH.cursor(12))!)).toBeGreaterThan(Date.parse('2026-09-08T00:00:00.000Z'))
     h.store.close()
   })
   it('keeps an Issue body the unclaimed-Issue Source stored before as the one Trigger of that body', async () => {
@@ -892,7 +897,7 @@ describe('github source', () => {
     const stored: Trigger = { id: key('github-issue', '12'), source: 'github-issue', threads: [{ source: 'github', id: '12' }],
       actor: { source: 'github', id: 'alice' },
       human: true, at: '2026-09-09T00:00:00Z', text: 'Login fails\n\n@agent-bot please fix the login', meta: { number: 12, isPr: false,
-        eligibleAt: '' } }
+        eligibleAt: '', origin: GH_ORIGIN } }
     h.store.triggers.save(stored)
     notify(h, [issue(12, { body: '@agent-bot please fix the login' })])
     await pollRound(h)
@@ -912,7 +917,7 @@ describe('github source', () => {
   })
   it('reads a PR that a notification names by its Issue address as the PR', async () => {
     const h = host()
-    h.store.set('github-since', '2026-09-08T00:00:00.000Z')
+    h.store.set(GH.since, '2026-09-08T00:00:00.000Z')
     const review = { id: 4, state: 'APPROVED', commit_id: 'abc', user: { login: 'carol', type: 'User' },
       submitted_at: '2026-09-09T00:00:00Z' }
     const reads = github(h, { notifications: [notification(9)], 'issues/9': { ...issue(9), pull_request: { url: 'x' } },
@@ -936,8 +941,8 @@ describe('github source', () => {
     }
     await pollRound(h)
     expect(h.receive).not.toHaveBeenCalled()
-    expect(h.store.get('github-cursor:12')).toBeUndefined()
-    expect(h.store.get('github-since')).toBe('2026-09-08T00:00:00.000Z')
+    expect(h.store.get(GH.cursor(12))).toBeUndefined()
+    expect(h.store.get(GH.since)).toBe('2026-09-08T00:00:00.000Z')
     h.store.close()
   })
   it('lets a ticket follow its source PR or the agent\'s PR from its branch, and refuses others', async () => {
@@ -957,11 +962,11 @@ describe('github source', () => {
     expect(claimPull(h, 't1', { ...agents(42, 'agent/fix-1'), state: 'closed' })).toBeUndefined()
     expect(pullOf(h.store.tickets.get('t1')!)).toBeUndefined()
     expect(claimPull(h, 't1', openPull(30))).toBeUndefined()
-    expect(h.store.tickets.get('t1')!.follows).toEqual([{ thread: 'github:30', own: false }])
+    expect(h.store.tickets.get('t1')!.follows).toEqual([{ thread: ghThread(30), own: false }])
     expect(claimPull(h, 't1', agents(43, 'agent/fix-1'))).toBeUndefined()
-    expect(h.store.tickets.get('t1')).toMatchObject({ follows: [{ thread: 'github:30', own: false }, { thread: 'github:43', own: true }], channels: [] })
+    expect(h.store.tickets.get('t1')).toMatchObject({ follows: [{ thread: ghThread(30), own: false }, { thread: ghThread(43), own: true }], channels: [] })
     expect(pullOf(h.store.tickets.get('t1')!)).toBe(43)
-    expect(h.store.threads.get('github:43')).toMatchObject({ subscriptions: ['t1'], meta: { isPr: true, prAuthor: 'agent-bot' } })
+    expect(h.store.threads.get(ghThread(43))).toMatchObject({ subscriptions: ['t1'], meta: { isPr: true, prAuthor: 'agent-bot' } })
     // The PR the ticket started from is not one it opened: when its own PR merges, the ticket ends instead of following it.
     expect(await observePull(h, endedPull(43, '2026-09-02T00:00:00Z'))).toBe(true)
     expect(h.store.tickets.get('t1')).toMatchObject({ ended: { outcome: 'merged' } })
@@ -990,16 +995,16 @@ describe('source context', () => {
   })
   it('patches a Thread\'s meta as it is now, so a change another writer made meanwhile stays', () => {
     const h = host()
-    h.store.threads.save({ key: 'github:7', ref: { source: 'github', id: '7' }, createdAt: '', subscriptions: [], correlated: [],
+    h.store.threads.save({ key: ghThread(7), ref: { source: 'github', id: repoThreadId(7, GH_ORIGIN) }, createdAt: '', subscriptions: [], correlated: [],
       pending: [], meta: { title: 'old', pollError: 'boom' } })
-    const snapshot = h.store.threads.get('github:7')!
+    const snapshot = h.store.threads.get(ghThread(7))!
     h.store.threads.save({ ...snapshot, subscriptions: ['t'], meta: { ...snapshot.meta, label: '#7 old' } })
-    h.threads.patch('github:7', { title: 'new', pollError: undefined })
-    expect(h.store.threads.get('github:7')).toMatchObject({ subscriptions: ['t'], meta: { title: 'new', label: '#7 old' } })
-    expect(h.store.threads.get('github:7')!.meta).not.toHaveProperty('pollError')
+    h.threads.patch(ghThread(7), { title: 'new', pollError: undefined })
+    expect(h.store.threads.get(ghThread(7))).toMatchObject({ subscriptions: ['t'], meta: { title: 'new', label: '#7 old' } })
+    expect(h.store.threads.get(ghThread(7))!.meta).not.toHaveProperty('pollError')
     // A Thread that does not exist is not created.
-    h.threads.patch('github:8', { title: 'x' })
-    expect(h.store.threads.get('github:8')).toBeUndefined()
+    h.threads.patch(ghThread(8), { title: 'x' })
+    expect(h.store.threads.get(ghThread(8))).toBeUndefined()
     h.store.close()
   })
   it('reads the configuration of an instance that is on, removes a record set to undefined, and merges ticket meta', () => {
@@ -1007,13 +1012,13 @@ describe('source context', () => {
     expect(h.config('feishu')).toMatchObject({ directMessages: true })
     h.store.saveSettings({ ...h.store.settings(), sources: { ...h.store.settings().sources, feishu: { enabled: false, config: {} } } })
     expect(h.config('feishu')).toBeUndefined()
-    h.state.set('github-retry', { 1: {} })
-    h.state.set('github-retry', undefined)
-    expect(h.store.keys('github-retry')).toEqual([])
+    h.state.set(GH.retries, { 1: { since: '', pr: false } })
+    h.state.set(GH.retries, undefined)
+    expect(h.store.keys(GH.retries)).toEqual([])
     h.store.tickets.save({ ...openTicket('t1'), execution: execution('one') })
-    h.tickets.bindThread('t1', { source: 'github', id: '4' }, true)
+    h.tickets.bindThread('t1', { source: 'github', id: repoThreadId(4, GH_ORIGIN) }, true)
     // The ticket follows the Thread; its other fields stay as they were.
-    expect(h.store.tickets.get('t1')).toMatchObject({ follows: [{ thread: 'github:4', own: true }], execution: execution('one'),
+    expect(h.store.tickets.get('t1')).toMatchObject({ follows: [{ thread: ghThread(4), own: true }], execution: execution('one'),
       origin: { triggerId: 'source-t1' } })
     h.store.close()
   })
@@ -1023,7 +1028,7 @@ it('reports GitHub as failing only after the configured number of consecutive fa
   expect(pollFailure(1, 3, eof)).toBeUndefined()
   expect(pollFailure(2, 3, eof)).toBeUndefined()
   expect(pollFailure(3, 3, eof)).toEqual({ state: 'error', detail: '3 consecutive failed polls; last: Error: Get "https://api.github.com/x": EOF', code: 'pollFailures', values: { count: '3', error: 'Error: Get "https://api.github.com/x": EOF' } })
-  expect(githubKind.schema.parse({})).toEqual({ repository: '', cli: '', pollSeconds: 60, failuresBeforeError: 3, observeIssues: false,
+  expect(githubKind.schema.parse({})).toEqual({ provider: 'github', repository: '', baseBranch: '', cli: '', baseUrl: '', token: '', pollSeconds: 60, failuresBeforeError: 3, observeIssues: false,
     observePulls: false, observeComments: false, observeCi: false })
 })
 describe('feishu event consumer', () => {
@@ -1192,7 +1197,7 @@ describe('observing the GitHub repository', () => {
     body: 'details', state: 'open', created_at: at(0), updated_at: at(0),
     html_url: `https://github.com/acme/widgets/issues/${number}`, user: { login: 'carol', type: 'User' }, ...fields })
   const observe = (h: ReturnType<typeof host>, config: Record<string, boolean>) =>
-    h.store.saveSettings({ ...h.store.settings(), sources: { ...h.store.settings().sources, github: { enabled: true, config } } })
+    h.store.saveSettings({ ...h.store.settings(), sources: { ...h.store.settings().sources, github: { enabled: true, config: { ...config, repository: 'acme/widgets' } } } })
   /** GitHub as the repository's lists and its default branch answer; a request with the ETag of an unchanged list answers 304. */
   function repository(h: ReturnType<typeof host>, answers: { issues?: unknown[]; comments?: unknown[]; reviewComments?: unknown[];
     branch?: { sha: string; checks: unknown[] } }) {
@@ -1217,8 +1222,8 @@ describe('observing the GitHub repository', () => {
     async () => {
     const h = host()
     observe(h, { observeIssues: true, observePulls: true })
-    h.store.set('github-since', at(-24))
-    h.store.set('github-stream:issues', { since: at(0), started: { issues: at(0), pulls: at(0) } })
+    h.store.set(GH.since, at(-24))
+    h.store.set(GH.stream('issues'), { since: at(0), started: { issues: at(0), pulls: at(0) } })
     const calls = repository(h, { issues: [issue(3, { created_at: at(-24), updated_at: at(1) }),
       issue(4, { created_at: at(2), updated_at: at(2) }),
       { ...issue(5, { created_at: at(3), updated_at: at(3) }), pull_request: { url: 'x' } },
@@ -1228,12 +1233,12 @@ describe('observing the GitHub repository', () => {
     expect(h.receive.mock.calls.map(([trigger]) => [trigger.meta.number, trigger.meta.kind, trigger.id]))
       .toEqual([[4, 'issue', issueTrigger(issue(4), 'agent-bot').id], [5, 'pull', issueTrigger(issue(5), 'agent-bot').id]])
     const started = { issues: at(0), pulls: at(0) }
-    expect(h.store.get('github-stream:issues')).toEqual({ since: cursorAt(at(4)), started })
+    expect(h.store.get(GH.stream('issues'))).toEqual({ since: cursorAt(at(4)), started })
     const list = () => calls.filter(args => args[1]!.startsWith('repos/acme/widgets/issues?'))
     expect(list()[0]![1]).toContain(`since=${encodeURIComponent(at(0))}`)
     // The next round repeats the request at the newest Issue, whose ETag the round after sends, which GitHub answers 304 for.
     await pollRound(h)
-    expect(h.store.get('github-stream:issues')).toEqual({ since: cursorAt(at(4)), started, etag: '"same"' })
+    expect(h.store.get(GH.stream('issues'))).toEqual({ since: cursorAt(at(4)), started, etag: '"same"' })
     h.receive.mockClear()
     await pollRound(h)
     expect(list().at(-1)).toEqual(expect.arrayContaining(['-H', 'If-None-Match: "same"']))
@@ -1241,15 +1246,15 @@ describe('observing the GitHub repository', () => {
     // Switched off, the stream forgets where it was, so it starts afresh once switched on again.
     observe(h, {})
     await pollRound(h)
-    expect(h.store.get('github-stream:issues')).toBeUndefined()
+    expect(h.store.get(GH.stream('issues'))).toBeUndefined()
     h.store.close()
   })
   it('takes in the repository\'s conversation and review comments, on the Issue or PR each is on', async () => {
     const h = host()
     observe(h, { observeComments: true })
-    h.store.set('github-since', at(-24))
+    h.store.set(GH.since, at(-24))
     for (const stream of ['comments', 'review-comments']) {
-      h.store.set(`github-stream:${stream}`, { since: at(0), started: { comments: at(0) } })
+      h.store.set(GH.stream(stream), { since: at(0), started: { comments: at(0) } })
     }
     const comment = (id: number, fields: Record<string, unknown>) => ({ id, body: `comment ${id}`, user: { login: 'carol', type: 'User' },
       created_at: at(1), updated_at: at(1), ...fields })
@@ -1269,10 +1274,10 @@ describe('observing the GitHub repository', () => {
   it('fails the round for a stream whose read fails, keeps its cursor, and still reads the other streams', async () => {
     const h = host()
     observe(h, { observeIssues: true, observeComments: true })
-    h.store.set('github-since', at(-24))
+    h.store.set(GH.since, at(-24))
     const kind = (stream: string) => stream === 'issues' ? 'issues' : 'comments'
     for (const stream of ['issues', 'comments', 'review-comments']) {
-      h.store.set(`github-stream:${stream}`, { since: at(0), started: { [kind(stream)]: at(0) } })
+      h.store.set(GH.stream(stream), { since: at(0), started: { [kind(stream)]: at(0) } })
     }
     const comment = { id: 1, body: 'looks off', user: { login: 'carol', type: 'User' }, created_at: at(1), updated_at: at(1),
       issue_url: 'https://api.github.com/repos/acme/widgets/issues/7', html_url: 'https://github.com/acme/widgets/issues/7#issuecomment-1' }
@@ -1284,17 +1289,17 @@ describe('observing the GitHub repository', () => {
       return answer(program, args)
     })
     await expect(pollRound(h)).rejects.toThrow(/issues: .*502/)
-    expect(h.store.get('github-stream:issues')).toEqual({ since: at(0), started: { issues: at(0) } })
+    expect(h.store.get(GH.stream('issues'))).toEqual({ since: at(0), started: { issues: at(0) } })
     expect(h.receive).toHaveBeenCalledWith(expect.objectContaining({ text: 'looks off' }))
-    expect(h.store.get('github-stream:comments')).toEqual({ since: cursorAt(at(1)), started: { comments: at(0) } })
+    expect(h.store.get(GH.stream('comments'))).toEqual({ since: cursorAt(at(1)), started: { comments: at(0) } })
     h.store.close()
   })
   it('reads a stream whose cursor is older than the polling horizon from the horizon, without the ETag of the older request', async () => {
     const h = host()
     observe(h, { observeIssues: true })
-    h.store.set('github-since', at(-24))
+    h.store.set(GH.since, at(-24))
     const old = new Date(Date.now() - 20 * 86_400_000).toISOString()
-    h.store.set('github-stream:issues', { since: old, started: { issues: old }, etag: '"same"' })
+    h.store.set(GH.stream('issues'), { since: old, started: { issues: old }, etag: '"same"' })
     const calls = repository(h, {})
     await pollRound(h)
     const list = calls.find(args => args[1]!.startsWith('repos/acme/widgets/issues?'))!
@@ -1308,43 +1313,43 @@ describe('observing the GitHub repository', () => {
   it('starts the default branch\'s CI afresh when the default branch is renamed, without a Trigger', async () => {
     const h = host()
     observe(h, { observeCi: true })
-    h.store.set('github-since', at(-24))
-    h.store.set('github-branch-ci', { branch: 'master', failures: [], revision: 2 })
+    h.store.set(GH.since, at(-24))
+    h.store.set(GH.branchCi, { branch: 'master', failures: [], revision: 2 })
     const answers = { branch: { sha: 'ddd4444', checks: [{ name: 'lint', status: 'completed', conclusion: 'failure' }] } }
     repository(h, answers)
     await pollRound(h)
     expect(h.receive).not.toHaveBeenCalled()
-    expect(h.store.get('github-branch-ci')).toEqual({ branch: 'main', failures: ['lint'], revision: 2 })
+    expect(h.store.get(GH.branchCi)).toEqual({ branch: 'main', failures: ['lint'], revision: 2 })
     h.store.close()
   })
   it('takes in new PRs only from when their switch turned on, apart from when new Issues were', async () => {
     const h = host()
     observe(h, { observeIssues: true, observePulls: true })
-    h.store.set('github-since', at(-24))
+    h.store.set(GH.since, at(-24))
     // The stream took in Issues from hour 0; PRs were switched on only now.
-    h.store.set('github-stream:issues', { since: at(0), started: { issues: at(0) } })
+    h.store.set(GH.stream('issues'), { since: at(0), started: { issues: at(0) } })
     repository(h, { issues: [{ ...issue(5, { created_at: at(2), updated_at: at(2) }), pull_request: { url: 'x' } },
       issue(6, { created_at: at(3), updated_at: at(3) })] })
     await pollRound(h)
     expect(h.receive.mock.calls.map(([trigger]) => [trigger.meta.number, trigger.meta.kind])).toEqual([[6, 'issue']])
-    expect(h.store.get<{ started: Record<string, string> }>('github-stream:issues')!.started).toEqual({ issues: at(0), pulls: expect.any(String) })
+    expect(h.store.get<{ started: Record<string, string> }>(GH.stream('issues'))!.started).toEqual({ issues: at(0), pulls: expect.any(String) })
     // Switched off, a kind forgets its start.
     observe(h, { observePulls: true })
     await pollRound(h)
-    expect(Object.keys(h.store.get<{ started: Record<string, string> }>('github-stream:issues')!.started)).toEqual(['pulls'])
+    expect(Object.keys(h.store.get<{ started: Record<string, string> }>(GH.stream('issues'))!.started)).toEqual(['pulls'])
     h.store.close()
   })
   it('keeps a stream\'s cursor five seconds before its newest item, and a stale cursor on the hour, so the ETag is sent again', async () => {
     const h = host()
     observe(h, { observeIssues: true })
-    h.store.set('github-since', at(-24))
-    h.store.set('github-stream:issues', { since: at(0), started: { issues: at(0) } })
+    h.store.set(GH.since, at(-24))
+    h.store.set(GH.stream('issues'), { since: at(0), started: { issues: at(0) } })
     repository(h, { issues: [issue(6, { created_at: at(3), updated_at: at(3) })] })
     await pollRound(h)
-    expect(h.store.get<{ since: string }>('github-stream:issues')!.since).toBe(new Date(Date.parse(at(3)) - 5000).toISOString())
+    expect(h.store.get<{ since: string }>(GH.stream('issues'))!.since).toBe(new Date(Date.parse(at(3)) - 5000).toISOString())
     // A cursor behind the horizon reads from the horizon on the hour, the same in the next round, which sends the ETag.
     const old = new Date(Date.now() - 20 * 86_400_000).toISOString()
-    h.store.set('github-stream:issues', { since: old, started: { issues: old } })
+    h.store.set(GH.stream('issues'), { since: old, started: { issues: old } })
     const calls = repository(h, {})
     await pollRound(h); await pollRound(h)
     const lists = calls.filter(args => args[1]!.startsWith('repos/acme/widgets/issues?'))
@@ -1357,7 +1362,7 @@ describe('observing the GitHub repository', () => {
   it('gives each change of the default branch\'s CI its own id, also when one commit fails, passes and fails again', async () => {
     const h = host()
     observe(h, { observeCi: true })
-    h.store.set('github-since', at(-24))
+    h.store.set(GH.since, at(-24))
     const check = (name: string, conclusion: string) => ({ name, status: 'completed', conclusion })
     const answers = { branch: { sha: 'eee5555', checks: [check('lint', 'success')] } }
     repository(h, answers)
@@ -1382,7 +1387,7 @@ describe('observing the GitHub repository', () => {
   it('tells of the default branch\'s CI when its failed checks change and once it passes again, after a first look', async () => {
     const h = host()
     observe(h, { observeCi: true })
-    h.store.set('github-since', at(-24))
+    h.store.set(GH.since, at(-24))
     const check = (name: string, conclusion: string | null) => ({ name, status: conclusion ? 'completed' : 'in_progress', conclusion })
     const answers = { branch: { sha: 'aaa1111', checks: [check('lint', 'success'), check('e2e', 'success')] } }
     repository(h, answers)
@@ -1399,7 +1404,7 @@ describe('observing the GitHub repository', () => {
     answers.branch = { sha: 'ccc3333', checks: [check('lint', 'success'), check('e2e', 'success')] }
     await pollRound(h)
     expect(texts()).toEqual(['CI failed 1/2 on main at bbb2222: lint; 1 still running', 'CI passed 2/2 on main at ccc3333'])
-    expect(h.receive.mock.calls[0]![0]).toMatchObject({ human: false, actor: { id: '' }, threads: [{ source: 'github', id: 'ci:main' }],
+    expect(h.receive.mock.calls[0]![0]).toMatchObject({ human: false, actor: { id: '' }, threads: [{ source: 'github', id: repoThreadId('ci:main', GH_ORIGIN) }],
       meta: { ci: true, branch: 'main', sha: 'bbb2222' }, url: 'https://github.com/acme/widgets/commit/bbb2222' })
     expect(h.receive.mock.calls[0]![0].text).toContain('Read github/commits/bbb2222/checks for every check.')
     h.store.close()

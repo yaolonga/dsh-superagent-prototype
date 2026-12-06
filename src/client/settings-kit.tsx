@@ -10,6 +10,7 @@ import { useAction, usePanel, usePanelData } from './provider.tsx'
 import { settingsRoute } from './route.ts'
 import { errorText, localized, valueLabel, when, type T } from './text.ts'
 import { Hint, LoadState } from './widgets.tsx'
+import { SecretControl } from './settings/secret.tsx'
 
 /** Parse a numeric input string, returning `null` when empty so the server rejects blank required numbers instead of coercing to 0. */
 export const numberOf = (text: string): number | null => text.trim() ? Number(text) : null
@@ -30,11 +31,12 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     {children}
   </SettingsContext.Provider>
 }
-export function useBlockDraft<V>(block: string, saved: V, revision: number, toValue: (draft: V) => unknown = draft => draft) {
+export function useBlockDraft<V>(block: string, saved: V, revision: number, toValue: (draft: V) => unknown = draft => draft,
+  persist?: (draft: V) => V) {
   const { t, call, notify } = usePanel()
   const { state } = usePanelData()
   const { reload } = useSettings()
-  return useDraft({ key: `dsh-superagent/draft/${state?.masterId ?? ''}/${block}`, saved, revision, reload, save: async (value, from) => {
+  return useDraft({ key: `dsh-superagent/draft/${state?.masterId ?? ''}/${block}`, saved, revision, reload, ...persist ? { persist } : {}, save: async (value, from) => {
     const result = await call('PUT settings/:block', { block, body: { value: toValue(value), revision: from } })
     notify(t(result.restarting ? 'savedRestarting' : 'saved'))
     return result
@@ -193,7 +195,8 @@ function RowsField({ field, value, saved, onChange, labels, refreshLabels }: {
   const cell = (row: Row, index: number, column: Column) => {
     const id = row[key.key] ?? '', change = (next: string) => set(index, { ...row, [column.key]: next })
     if (column === key && (savedKeys.has(id) || (!choose && labels[id]))) {
-      return <span key={column.key} className={labels[id] ? 'dt-row-label' : 'dt-row-label dt-mono'} title={id}>{labels[id] ?? id}</span>
+      const display = labels[id] || row.name
+      return <span key={column.key} className={display ? 'dt-row-label' : 'dt-row-label dt-mono'} title={id}>{display || id}</span>
     }
     if (column === key && choose) {
       return <select key={column.key} className="dt-select" aria-label={choose} required value={id}
@@ -237,14 +240,18 @@ function RowsField({ field, value, saved, onChange, labels, refreshLabels }: {
     </li>)}</ul>}
   </div>
 }
-export function SourceField({ field, value, saved, fact, onChange, labels, refreshLabels }: {
+export function SourceField({ field, value, saved, fact, onChange, labels, refreshLabels, secretConfigured = false }: {
   field: FieldSpec; value: unknown; saved: unknown; fact: Localized | string | undefined; onChange: (next: unknown) => void
   labels: Record<string, string>
   refreshLabels?: () => Promise<string[]>
+  secretConfigured?: boolean
 }) {
   const { t, navigate } = usePanel()
   const label = localized(t, field.label), hint = localized(t, field.hint)
   switch (field.type) {
+    case 'secret': return <Field label={label} hint={hint}>
+      <SecretControl value={value} configured={secretConfigured} placeholder={localized(t, field.placeholder)} onChange={onChange} />
+    </Field>
     case 'switch': return <SwitchRow label={label} hint={hint} checked={value === true} onChange={onChange} />
     case 'select': return <Field label={label} hint={hint}>
       <SegmentedControl className="dt-segmented dt-field-segmented" label={label} value={String(value ?? field.options[0]!.value)}
@@ -261,7 +268,7 @@ export function SourceField({ field, value, saved, fact, onChange, labels, refre
           {value && !labels[String(value)] ? <option value={String(value)}>{String(value)}</option> : null}
           {Object.entries(labels).sort(byName).map(([option, name]) => <option key={option} value={option}>{name}</option>)}
         </select>
-        : <Input value={String(value ?? '')} readOnly={field.readonly} pattern={field.pattern} spellCheck={false}
+        : <Input value={String(value ?? '')} readOnly={field.readonly} pattern={field.pattern} placeholder={localized(t, field.placeholder)} spellCheck={false}
           onChange={event => onChange(event.target.value)} />}
     </Field>
     case 'fact': return <div className="dt-field">

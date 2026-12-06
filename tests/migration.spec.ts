@@ -173,6 +173,74 @@ it('writes a schema 10 database in its current shape once, so nothing reads an o
   again.close()
 })
 
+it('migrates an unambiguous Gitea Thread namespace and its subscriptions, decisions, channels, and receipts on schema 11 upgrade', () => {
+  const path = join(directory, 'db.sqlite')
+  const store = new Store(path)
+  const baseUrl = 'https://git.example.com/gitea', repository = 'team/demo', oldKey = 'github:12'
+  store.saveSettings({ ...store.settings(), sources: { github: { enabled: true, config: { provider: 'gitea', baseUrl, repository, token: 'secret' } } } })
+  const channel = { source: 'github', thread: oldKey, address: { number: '12', provider: 'gitea', baseUrl, repository,
+    url: `${baseUrl}/${repository}/pulls/12` } }
+  const trigger = { id: 'gt-12', source: 'github', threads: [{ source: 'github', id: '12' }], actor: { source: 'github', id: 'alice' },
+    human: true, at: '2026-12-01T00:00:00.000Z', text: 'Fix this', channel, url: channel.address.url, meta: { number: 12, isPr: true, kind: 'pull' } }
+  store.triggers.save(trigger)
+  store.threads.save({ key: oldKey, ref: { source: 'github', id: '12' }, createdAt: trigger.at, lastAt: trigger.at,
+    subscriptions: ['ticket-12'], correlated: [], pending: [], meta: { number: 12, isPr: true, url: channel.address.url } })
+  store.tickets.save({ id: 'ticket-12', title: 'Fix', decisionId: 'decision-12', mandate: mandate({ via: 'listed' }) as never, channels: [channel],
+    assignments: [], inputs: [], undelivered: [], follows: [{ thread: oldKey, own: true }], createdAt: trigger.at, updatedAt: trigger.at,
+    origin: { triggerId: trigger.id, triggerIds: [trigger.id] } })
+  store.decisions.save({ id: 'decision-12', evalId: 'eval-12', threadKey: oldKey, triggerIds: [trigger.id], policyVersion: 'v1', at: trigger.at,
+    kind: 'accept', reason: [], strength: 'explicit', ticketId: 'ticket-12' })
+  store.receipts.add({ id: 'reply-12', channel, text: 'Done', kind: 'reply', ticketId: 'ticket-12' })
+  store.close()
+  const schema11 = new DatabaseSync(path)
+  schema11.prepare("UPDATE kv SET value='11' WHERE key='schema'").run()
+  schema11.close()
+
+  const upgraded = new Store(path)
+  const nextKey = 'github:gitea:https://git.example.com/gitea:team/demo:12'
+  expect(upgraded.get(KV.store.schema)).toBe(SCHEMA_VERSION)
+  expect(upgraded.threads.get(oldKey)).toBeUndefined()
+  expect(upgraded.threads.get(nextKey)).toMatchObject({ ref: { id: 'gitea:https://git.example.com/gitea:team/demo:12' }, subscriptions: ['ticket-12'] })
+  expect(upgraded.triggers.get(trigger.id)).toMatchObject({ threads: [{ id: 'gitea:https://git.example.com/gitea:team/demo:12' }],
+    channel: { thread: nextKey }, meta: { origin: { provider: 'gitea', baseUrl, repository } } })
+  expect(upgraded.tickets.get('ticket-12')).toMatchObject({ follows: [{ thread: nextKey, own: true }], channels: [{ thread: nextKey }] })
+  expect(upgraded.decisions.get('decision-12')?.threadKey).toBe(nextKey)
+  expect(upgraded.receipts.get('reply-12')?.channel.thread).toBe(nextKey)
+  upgraded.close()
+})
+
+it('leaves mixed-provider and other-origin legacy Gitea Threads unchanged during schema 11 upgrade', () => {
+  const path = join(directory, 'db.sqlite')
+  const store = new Store(path)
+  const current = { provider: 'gitea', baseUrl: 'https://git.example.com/gitea', repository: 'team/demo', token: 'secret' }
+  store.saveSettings({ ...store.settings(), sources: { github: { enabled: true, config: current } } })
+  const thread = (number: string, id: string, origin: { baseUrl: string; repository: string; provider: string }, url: string) => {
+    const channel = { source: 'github', thread: `github:${number}`, address: { number, ...origin, url } }
+    store.triggers.save({ id, source: 'github', threads: [{ source: 'github', id: number }], actor: { source: 'github', id: 'alice' },
+      human: true, at: '2026-12-01T00:00:00.000Z', text: id, channel, url, meta: { number: Number(number) } })
+    store.threads.save({ key: `github:${number}`, ref: { source: 'github', id: number }, createdAt: '', subscriptions: [], correlated: [], pending: [], meta: { url } })
+  }
+  const currentOrigin = { provider: 'gitea', baseUrl: current.baseUrl, repository: current.repository }
+  const otherOrigin = { provider: 'gitea', baseUrl: 'https://git.example.com/other', repository: 'team/demo' }
+  thread('13', 'gt-current', currentOrigin, `${current.baseUrl}/${current.repository}/issues/13`)
+  thread('14', 'gt-other', otherOrigin, `${otherOrigin.baseUrl}/${otherOrigin.repository}/issues/14`)
+  const githubTrigger = { id: 'gh-mixed', source: 'github', threads: [{ source: 'github', id: '13' }], actor: { source: 'github', id: 'alice' },
+    human: true, at: '2026-12-02T00:00:00.000Z', text: 'same number on GitHub', url: 'https://github.com/team/demo/issues/13',
+    channel: { source: 'github', thread: 'github:13', address: { number: '13', url: 'https://github.com/team/demo/issues/13' } }, meta: { number: 13 } }
+  store.triggers.save(githubTrigger)
+  store.close()
+  const schema11 = new DatabaseSync(path)
+  schema11.prepare("UPDATE kv SET value='11' WHERE key='schema'").run()
+  schema11.close()
+
+  const upgraded = new Store(path)
+  expect(upgraded.threads.get('github:13')).toBeDefined()
+  expect(upgraded.threads.get('github:14')).toBeDefined()
+  expect(upgraded.threads.get('github:gitea:https://git.example.com/gitea:team/demo:13')).toBeUndefined()
+  expect(upgraded.threads.get('github:gitea:https://git.example.com/other:team/demo:14')).toBeUndefined()
+  upgraded.close()
+})
+
 it('keeps each message as a receipt of what became of it, with why one was dropped by the code the panel words it by', () => {
   const path = join(directory, 'db.sqlite')
   schema10(path, {})
@@ -202,7 +270,7 @@ it('changes nothing when one step fails: the database stays at schema 10 as it w
     updatedAt: '2', mandate: mandate({ via: 'listed' }), meta: { sourceTriggerId: 'trig-1', workspace: '/w/fix-1' } }
   // The current settings must validate; an invalid value aborts the migration transaction.
   schema10(path, { settings: { executor: { maxWorkers: 'many' } } }, { ticket: [ticket] })
-  expect(() => new Store(path)).toThrow(/^The orchestrator database is unchanged at schema 10: its migration to schema 11 failed: the settings: /)
+  expect(() => new Store(path)).toThrow(`The orchestrator database is unchanged at schema 10: its migration to schema ${SCHEMA_VERSION} failed: the settings: `)
   const db = new DatabaseSync(path)
   expect(db.prepare("SELECT value FROM kv WHERE key='schema'").get()).toEqual({ value: '10' })
   expect(JSON.parse(String(db.prepare("SELECT value FROM ticket WHERE id='t1'").get()!.value))).toMatchObject({ meta: { workspace: '/w/fix-1' } })
@@ -475,7 +543,7 @@ it('names the ticket it stopped at when a ticket does not read, and leaves the d
   const path = join(directory, 'db.sqlite')
   const { inputs: _inputs, ...broken } = ticket10('t9')
   schema10(path, {}, { ticket: [broken] })
-  expect(() => new Store(path)).toThrow(/^The orchestrator database is unchanged at schema 10: its migration to schema 11 failed: ticket t9: /)
+  expect(() => new Store(path)).toThrow(`The orchestrator database is unchanged at schema 10: its migration to schema ${SCHEMA_VERSION} failed: ticket t9: `)
   const db = new DatabaseSync(path)
   expect(db.prepare("SELECT value FROM kv WHERE key='schema'").get()).toEqual({ value: '10' })
   expect(JSON.parse(String(db.prepare("SELECT value FROM ticket WHERE id='t9'").get()!.value))).toEqual(broken)

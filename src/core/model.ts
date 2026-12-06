@@ -1,5 +1,6 @@
 /** Domain model of a proactive agent: the concepts and their invariants, independent of any source, policy, or executor. */
 import type { Reason } from './reasons.ts'
+import type { AttentionOption } from './interaction/model.ts'
 
 /** Actor identity in the source's own vocabulary; Policy decides which actors may originate work on that Source. */
 export interface ActorRef { source: string; id: string }
@@ -272,7 +273,12 @@ export type TicketEndBy = 'executor' | 'human'
 /** How a ticket ended: with its result, with its pull request merged or closed unmerged, with nothing to do, or stopped by a person. */
 export type TicketOutcome = 'completed' | 'merged' | 'closed' | 'dropped' | 'stopped'
 /** A question for a person; `triggerId` is the human message that raised it, whose conversation it goes back to. */
-export interface Attention { id: string; question: string; triggerId?: string }
+export interface Attention {
+  id: string; question: string; triggerId?: string; at?: string
+  key?: string; options?: AttentionOption[]; assignmentId?: string; policyVersion?: string
+}
+/** Orchestrator review gate record for a worker's `ready` report. */
+export interface TicketReview { state: 'pending' | 'approved' | 'rejected'; at: string; note?: string }
 /** Ticket aggregate: an authorized work item with its assignments, channels, thread bindings, and inputs. */
 export interface Ticket {
   id: string
@@ -285,6 +291,14 @@ export interface Ticket {
   ended?: { at: string; by: TicketEndBy; outcome: TicketOutcome; reason?: string }
   /** Open question for a person; cleared by the executor or when the ticket ends. */
   attention?: Attention
+  /** Independently pending questions; `attention` projects the first for older readers. */
+  attentions?: Attention[]
+  /** Monotonic question revision prevents an old card becoming valid when identical wording is asked again. */
+  attentionRevision?: number
+  /** Orchestrator review gate state for the latest `ready` report. */
+  review?: TicketReview
+  /** Optional structured acceptance criteria set when accepting the ticket. */
+  acceptanceCriteria?: string[]
   assignments: Assignment[]
   inputs: TicketInput[]
   /** Inputs not yet handed to a running assignment. */
@@ -303,8 +317,8 @@ export interface Ticket {
   origin: { triggerId: string; triggerIds: string[] }
   /** What its Executor chose: its short name, directory and assignment text. */
   execution?: Execution
-  /** The latest failed delivery of an Input to its worker, until a delivery succeeds. */
-  delivery?: { error: string; at: string }
+  /** The latest failed delivery of an Input to its worker (with `since` tracking the start of consecutive failures), until a delivery succeeds. */
+  delivery?: { error: string; at: string; since?: string }
 }
 /**
  * A Thread a ticket follows, by its key: `own` when the ticket opened it, such as its own pull request, and when and how it
@@ -312,7 +326,13 @@ export interface Ticket {
  * Thread closed; the ticket then ends unless its work has not finished (see `Tickets.unfinished`).
  */
 export interface Follow { thread: string; own: boolean; closed?: { at: string; outcome: 'merged' | 'closed' } }
-export interface Execution { name: string; directory: string; assignment: string }
+/** Immutable identity of the repository an execution was accepted to work on, independent of its receiving Source. */
+export interface ExecutionRepository { provider: 'github' | 'gitea'; baseUrl?: string; repository: string }
+export interface Execution {
+  name: string; directory: string; assignment: string
+  /** Null marks legacy execution whose repository cannot be established safely; it must not resume automatically. */
+  repositoryOrigin?: ExecutionRepository | null
+}
 
 /** Whether a ticket is open: it has not ended. */
 export const liveTicket = (ticket: Pick<Ticket, 'ended'>): boolean => !ticket.ended

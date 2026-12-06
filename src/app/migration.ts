@@ -6,7 +6,7 @@ import { basename } from 'node:path'
 import { z } from 'zod'
 import { isoTime, said, type AcceptMode, type AdmissionCell, type ChannelRef, type Decision, type Execution, type Follow, type MandateBasis,
   type Reason, type Thread, type Ticket, type TicketInput, type TriggerDisposition } from '../core/index.ts'
-import { feishuChatLink } from '../sources/feishu-channel.ts'
+import { feishuChatLink } from '../sources/feishu/channel.ts'
 import { POLL_HORIZON_MS } from '../sources/poll.ts'
 import { SettingsSchema, policyVersion, type SettingsOrigin } from '../policy.ts'
 import { autoMergeThreshold, teamDefaults } from './context.ts'
@@ -17,7 +17,7 @@ import type { SettingsVersion, Store } from './store.ts'
 import { Versions } from './versions.ts'
 import { KV, type Key } from '../kv.ts'
 
-export const SCHEMA_VERSION = 11
+export const SCHEMA_VERSION = 13
 /** The oldest database schema version this build can open and migrate directly. */
 export const OLDEST_SCHEMA = 10
 /** Returns an error message explaining why `version` cannot be opened: older schemas need a new state directory. */
@@ -234,7 +234,14 @@ function withoutRemovedFields(value: Stored): Stored {
     github: { allowed: people.filter(member => member.github).map(member => ({ id: member.github! })) },
   } : undefined
   // The GitHub Source no longer configures a dedicated merge account; auto-merge policy now lives in prompts.
-  const withoutMerge = (id: string, config: unknown) => { if (id !== 'github' || !isObject(config)) return config; const { mergeCli: _mergeCli, ...fields } = config; return fields }
+  // Schema 11 introduced `provider` with a GitHub default. Persist it while
+  // upgrading old records so setup guards compare canonical values and future
+  // reads do not treat an unchanged account as a deployment switch.
+  const withoutMerge = (id: string, config: unknown) => {
+    if (id !== 'github' || !isObject(config)) return config
+    const { mergeCli: _mergeCli, ...fields } = config
+    return { ...fields, provider: fields.provider ?? 'github' }
+  }
   const instances = sources ? Object.fromEntries(Object.entries(sources).map(([id, instance]) => {
     const { authority: _authority, ...fields } = instance
     return [id, 'config' in fields ? { ...fields, config: withoutMerge(id, fields.config) } : fields]
